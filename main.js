@@ -1360,10 +1360,18 @@ class ProjBookAbbrSuggestion {
 }
 
 
+// 日期 / 千位分隔数字不是经文：如「Oct. 19, 2008」里的「19, 2008」会被连写解析
+// 拆成 1:9 + 1:2008。只拦「1~3 位数字 + 逗号 + 3~4 位数字」这种明确形态，
+// 合法的并列经节「一1,2」与中文数字写法都不受影响。
+function looksLikeDateOrThousands(text, pos) {
+    return /^(?:第\s*)?\d{1,3}[,，]\s*\d{3,4}(?!\d)/.test(text.slice(pos));
+}
+
 // ===== 智能连写解析 =====
 // 正确区分章节，特别是中文数字
 function parseConnectedChapterVerse(text, pos, book) {
     const remaining = text.slice(pos);
+    if (looksLikeDateOrThousands(text, pos)) return null;
     
     // 模式1: 中文数字章节 + 阿拉伯数字节 (如 "加五22" → 第五章第22节；也支持空格分隔，如“一 1”)
     const m1 = remaining.match(/^([一二三四五六七八九十百零〇]+)[\s　]*(\d+)/);
@@ -21995,10 +22003,10 @@ class BibleSearchPlugin extends Plugin {
     // MarkdownPostProcessor 对每个块元素单独调用，局部变量无法跨块传递，因此存到实例上。
     refCtxReset(docPath, lineNo) {
         const c = this._refCtx;
-        if (!c) { this._refCtx = { docPath: docPath || null, lineNo: lineNo == null ? -1 : lineNo, bookId: null, chapter: null, strongChapter: null, dormantChapter: null }; return; }
+        if (!c) { this._refCtx = { docPath: docPath || null, lineNo: lineNo == null ? -1 : lineNo, bookId: null, chapter: null, strongChapter: null, dormantChapter: null, recentRefs: [] }; return; }
         // 换文档，或行号回退（说明是一次新的渲染，从文档开头重新处理）→ 重置上下文
         if ((docPath && c.docPath && docPath !== c.docPath) || (lineNo != null && lineNo <= c.lineNo)) {
-            this._refCtx = { docPath: docPath || c.docPath, lineNo: lineNo == null ? -1 : lineNo, bookId: null, chapter: null, strongChapter: null, dormantChapter: null };
+            this._refCtx = { docPath: docPath || c.docPath, lineNo: lineNo == null ? -1 : lineNo, bookId: null, chapter: null, strongChapter: null, dormantChapter: null, recentRefs: [] };
             return;
         }
         if (docPath && !c.docPath) c.docPath = docPath;
@@ -22026,10 +22034,11 @@ class BibleSearchPlugin extends Plugin {
         let globalLastChapter = ctx.chapter != null ? ctx.chapter : null;
         let globalLastStrongChapter = ctx.strongChapter != null ? ctx.strongChapter : null;
         let globalLastDormantChapter = ctx.dormantChapter != null ? ctx.dormantChapter : null;
+        const recentRefs = ctx.recentRefs || (ctx.recentRefs = []);
         for (const textNode of textNodes) {
             const text = textNode.textContent;
             if (!text || text.trim().length === 0) continue;
-            const matches = this.findBibleReferences(text, globalLastBookId, globalLastChapter, globalLastStrongChapter, globalLastDormantChapter);
+            const matches = this.findBibleReferences(text, globalLastBookId, globalLastChapter, globalLastStrongChapter, globalLastDormantChapter, null, recentRefs);
             if (matches.length === 0) continue;
             const fragment = document.createDocumentFragment();
             let lastIndex = 0;
@@ -22091,6 +22100,14 @@ class BibleSearchPlugin extends Plugin {
             if (lastMatch.bookName) {
                 globalLastStrongChapter = endedChapter != null ? endedChapter : globalLastStrongChapter;
             }
+            // 记录本节点解析出的引用，供后续裸节号按节号连续性挑书卷（「八节」接「七节」）。
+            // 括号内 / 「引自、引用」等引出的是旁证引文，降权，不让它抢走正在研读的书卷。
+            for (const match of matches) {
+                const before = text.slice(Math.max(0, match.start - 8), match.start);
+                const quoted = /[（(【「『“]$/.test(before) || /(?:引自|引用|据说|根据)/.test(before);
+                recentRefs.push({ bookId: match.bookId, allRefs: match.allRefs, quoted, start: -1 });
+            }
+            if (recentRefs.length > 40) recentRefs.splice(0, recentRefs.length - 40);
             // 若文本以句号/问号/感叹号结束，重置章上下文（新句子不再沿用章号）；
             // 但书卷上下文保留——只写章节未写书卷时，仍沿用前面段落最后出现的书卷。
             // 被清掉的章号存为“休眠章”，供后续出现的明确经节标记（（16）/——16/17节）复用。
@@ -22143,7 +22160,7 @@ class BibleSearchPlugin extends Plugin {
     // noteCtx：注文专用上下文 { bookId, chapter }——注 / 串正文所属的经文。
     // 注文里大量出现「六14～15」「三23」「四43」这类只写章节不写书卷的写法，
     // 默认就是指注文所在的书卷（见 fix 4.0.8）。
-    findBibleReferences(text, lastBookId, lastChapter, lastStrongChapter, dormantChapter, noteCtx) {
+    findBibleReferences(text, lastBookId, lastChapter, lastStrongChapter, dormantChapter, noteCtx, recentRefs) {
         // 恢复本（及多数中文和合本）引用中的零常写作白色圆圈「○」(U+25CB)，如「诗一○二27」；
         // 而中文数字解析只认汉字〇(U+3007)与「零」。这里统一归一为〇——两者都是单码元、长度不变，
         // 后续高亮所用字符偏移不受影响。一处归一即可覆盖全部中文数字正则。
@@ -22166,9 +22183,12 @@ class BibleSearchPlugin extends Plugin {
             : null;
         const sentenceBroken = (from, to) => /[。！？；\n]/.test(text.slice(from, to));
         // list：timeline（完整引用对象，含 allRefs）或阶段内的 trail（含 chapter）
-        const pickCtx = (list, pos) => {
-            let bookId = lastBookId != null ? lastBookId : null;
-            let chapter = baseChapter != null ? baseChapter : null;
+        // fallback：调用方可传入 resolveCtx(pos) 的结果作为基线。弱引用阶段内部的 trail
+        // 为空时，pickCtx 原会退回全局 lastBookId，把「本段开头刚引过以弗所书、随后被引号里的
+        // 罗马书带偏」的弱节号挂到罗马书名下；传入时间线解析结果即可让基线与之保持一致。
+        const pickCtx = (list, pos, fallback) => {
+            let bookId = fallback && fallback.bookId != null ? fallback.bookId : (lastBookId != null ? lastBookId : null);
+            let chapter = fallback && fallback.chapter != null ? fallback.chapter : (baseChapter != null ? baseChapter : null);
             if (noteBase) {
                 if (noteBase.bookId != null) bookId = noteBase.bookId;
                 if (noteBase.chapter != null) chapter = noteBase.chapter;
@@ -22220,7 +22240,7 @@ class BibleSearchPlugin extends Plugin {
         // 阶段3: 行首弱引用（每行按自身位置取上下文）
         const hasCtx = (lastBookId != null) || timeline.length > 0;
         if (hasCtx) {
-            const lineMatches = this.findLineStartRefs(text, coveredRanges, resolveCtx);
+            const lineMatches = this.findLineStartRefs(text, coveredRanges, resolveCtx, timeline, recentRefs);
             for (const m of lineMatches) pushMatch(m);
         }
         // 阶段4: 句中“X章Y节”及其顿号延续（如“三章三节、七节”“四章一节”“二章一节”）
@@ -22231,8 +22251,15 @@ class BibleSearchPlugin extends Plugin {
         // 阶段6: 行内省略书卷名/章号的弱引用（如纲目行“　一 1”“　一1”“　一2上”“　24～25”“　一1～二3”），
         // 依附本段或跨段落上下文；能完整吞并范围/后缀/跨章，须在阶段5之前运行
         if (hasCtx) {
-            const weakCont = this.findWeakContinuationRefs(text, coveredRanges, resolveCtx, dormantChapter, pickCtx);
+            const weakCont = this.findWeakContinuationRefs(text, coveredRanges, resolveCtx, dormantChapter, pickCtx, timeline, recentRefs);
             for (const m of weakCont) pushMatch(m);
+        }
+        // 阶段6.5: 裸节区间（如「这是四至六节所说到的」＝本章 4-6 节）。
+        // 前面是普通汉字、没有空白 / 标点边界，阶段6 抓不到；只认以「节」收尾的范围写法，
+        // 「四至六章」「四至六日」等照常不识别。
+        if (hasCtx) {
+            const bareRanges = this.findBareVerseRangeRefs(text, coveredRanges, resolveCtx, dormantChapter);
+            for (const m of bareRanges) pushMatch(m);
         }
         // 阶段5: 行首/行内空白后的连写延续（如“　一2”），作为阶段6未覆盖的兜底（如行首起始处）
         if (hasCtx) {
@@ -22241,7 +22268,7 @@ class BibleSearchPlugin extends Plugin {
         }
         // 阶段7: 动词引导的裸“N节”（如“从十二节…到十七节”）
         if (hasCtx) {
-            const verbLead = this.findVerbLeadVerseRefs(text, coveredRanges, resolveCtx, dormantChapter);
+            const verbLead = this.findVerbLeadVerseRefs(text, coveredRanges, resolveCtx, dormantChapter, timeline, recentRefs);
             for (const m of verbLead) pushMatch(m);
         }
         // 阶段8（仅注文模式）: 「中文章 + 阿拉伯节」连写（如“这由六14～15得着证实”“见四43注2”）。
@@ -22448,6 +22475,7 @@ class BibleSearchPlugin extends Plugin {
 
     parseSingleRef(text, pos, book) {
         const startPos = pos;
+        if (looksLikeDateOrThousands(text, pos)) return null;
         // 「甘 / 廿」是「二十」的旧写（恢复本注文里写“利甘三22”＝利未记二十三章22节）。
         // 只在「甘/廿 + 中文数字 + 阿拉伯节号」的紧凑写法里认，“甘心”“甘四”等普通词不受影响。
         const mGan = text.slice(pos).match(/^[甘廿]([一二三四五六七八九十百零〇]{1,3})[章篇]?\s*(?:第\s*)?(\d{1,3})[节]?/);
@@ -23018,6 +23046,7 @@ class BibleSearchPlugin extends Plugin {
     parseWeakRef(text, book, lastChapter) {
         let pos = 0;
         while (pos < text.length && /\s/.test(text[pos])) pos++;
+        if (looksLikeDateOrThousands(text, pos)) return null;
         let remaining = text.slice(pos);
         // 跳过“参/参看/参考”等前缀
         const guideSkip = remaining.match(/^(?:参看|参考|参)/);
@@ -23101,7 +23130,9 @@ class BibleSearchPlugin extends Plugin {
         // 切换至多章书卷时停用：避免“单字书卷名（动词/常用字）+ 继承章号 + 裸节号”误判（如 拿9:1）。
         if (lastChapter !== null && !switchedToMultiChapter) {
             const bare = this.parseBareVerse(text, pos, lastChapter, currentBook);
-            if (bare) return bare;
+            // consumed 必须相对 text 起点；前面跳过空白 / 引导词时 pos > 0，
+            // 直接返回 bare.consumed 会少算前缀，导致「- 八节」只高亮「 八」。
+            if (bare) return Object.assign({}, bare, { consumed: pos + bare.consumed });
         }
         // 模式D: 连写（使用智能解析）。remaining 已是切片，offset 传 0
         const m6 = parseConnectedChapterVerse(remaining, 0, currentBook);
@@ -23124,7 +23155,47 @@ class BibleSearchPlugin extends Plugin {
         }
     }
 
-    findLineStartRefs(text, coveredRanges, resolveCtx) {
+    // 裸节号弱引用（「八节」「九节和十节」）该归到哪一卷：同一段里常会被引文 / 对比
+    // 带偏（「但在罗马十二章六节」「引自诗篇六十八篇十八节」），此时「八节」显然接着
+    // 前文正在研读的以弗所书第四章，而不是罗马书 / 诗篇。用最近引用里的节号连续性
+    // （前一节、同节、节区间内）挑书卷与章；没有明显连续性时保持原有上下文规则。
+    refineWeakRefBook(ref, slice, book, chapter, resolveCtx, timeline, recentRefs, absolutePos) {
+        if (!ref || ref.verse == null || (ref.book && ref.book.id !== book.id)) return { ref, book };
+        const base = resolveCtx ? resolveCtx(absolutePos) : { bookId: book && book.id, chapter: chapter };
+        const pool = (recentRefs || []).concat(timeline || []);
+        let best = null;
+        for (let i = pool.length - 1; i >= Math.max(0, pool.length - 24); i--) {
+            const entry = pool[i];
+            if (!entry || entry.bookId == null || !BOOK_ID_MAP[entry.bookId]) continue;
+            if (entry.start != null && entry.start >= absolutePos) continue;
+            for (const r of (entry.allRefs || [])) {
+                if (!r || r.verse == null) continue;
+                const ch = this.refEndChapter(r);
+                if (ch == null) continue;
+                let score = 0;
+                // 同节（「七节说」紧接「以弗所四章七节说」）优先于前一节（「八节」紧接「七节」）：
+                // 后者虽是常见续接，但「七节」本身也可能只是复述刚引过的那节。
+                if (r.verse === ref.verse || r.verseEnd === ref.verse) score = 9;
+                else if (r.verse === ref.verse - 1 || r.verseEnd === ref.verse - 1) score = 8;
+                else if (r.verseEnd != null && ref.verse > r.verse && ref.verse < r.verseEnd) score = 7;
+                if (!score) continue;
+                if (entry.quoted) score -= 3;
+                score += (pool.length - i) * 0.05;
+                if (!best || score > best.score) best = { bookId: entry.bookId, chapter: ch, score };
+            }
+        }
+        if (!best || best.score < 5) return { ref, book };
+        // 同卷不同章时尊重最近章上下文（如「西一25～27…三3～4…25节」仍是三章25节），
+        // 只在书卷被旁证引文带偏时才换卷。
+        if (best.bookId === book.id) return { ref, book };
+        const newBook = BOOK_ID_MAP[best.bookId];
+        if (!newBook || best.chapter < 1 || best.chapter > newBook.maxChapters) return { ref, book };
+        const next = this.parseWeakRef(slice, newBook, best.chapter);
+        if (!next || next.verse !== ref.verse || next.consumed !== ref.consumed) return { ref, book };
+        return { ref: next, book: newBook };
+    }
+
+    findLineStartRefs(text, coveredRanges, resolveCtx, timeline, recentRefs) {
         const matches = [];
         const lines = text.split('\n');
         let pos = 0;
@@ -23144,8 +23215,10 @@ class BibleSearchPlugin extends Plugin {
                 // 行首的裸数字若后面紧跟文字（“第五日神说”），是正文不是经节
                 if (ref && this.looksLikeProseNumber(trimmed, 0, ref.consumed, !!ref.verseEnd, !!ref.suffix)) ref = null;
                 if (ref) {
+                    const refined = this.refineWeakRefBook(ref, trimmed.slice(p), book, c.chapter, resolveCtx, timeline, recentRefs, lineStart);
+                    ref = refined.ref;
                     // 行首显式写了书卷名时（如“赛四二4”），归属及后续延续都应以切换后的书卷为准
-                    const effBook = ref.book || book;
+                    const effBook = ref.book || refined.book;
                     p += ref.consumed;
                     const refs = [{ chapter: ref.chapter, verse: ref.verse, verseEnd: ref.verseEnd, suffix: ref.suffix }];
                     // 检查范围
@@ -23279,7 +23352,7 @@ class BibleSearchPlugin extends Plugin {
     // 阶段6：行内省略书卷名/章号的弱引用（如纲目行“　一 1”“　一 2 上”“　24～25”“　一 1～二 3”），
     // 依附本段或跨段落上下文；边界为空白（含全角空格　）、左括号或破折号（如“难处—二14~15”），
     // 不含行首（行首由 findLineStartRefs 负责）
-    findWeakContinuationRefs(text, coveredRanges, resolveCtx, dormantChapter, pickCtx) {
+    findWeakContinuationRefs(text, coveredRanges, resolveCtx, dormantChapter, pickCtx, timeline, recentRefs) {
         const matches = [];
         // 边界字符：任意空白、任意 Unicode 标点（\p{P}：中英文句读、括号、引号、破折号、斜杠、连接符等）
         // 与任意 Unicode 符号（\p{S}：─━⌈⌊等制图符、箭头、货币符等）。不再逐个枚举，换任何一种标点
@@ -23290,9 +23363,9 @@ class BibleSearchPlugin extends Plugin {
         // 共享时间线要等本阶段结束才统一并入，若不单独记录，同一趟扫描里先解析出的
         // 章/卷会被后面候选用旧时间线覆盖掉（如纲目「四4～6」之后的「4节」退回上一章）。
         const trail = [];
-        const trailCtx = (pos) => {
+        const trailCtx = (pos, fallback) => {
             // 注文模式下沿用与各阶段一致的上下文规则（同句之内才继承，否则回到注文所属书卷 / 章）
-            if (pickCtx) return pickCtx(trail, pos);
+            if (pickCtx) return pickCtx(trail, pos, fallback);
             let bookId = null, chapter = null;
             for (const e of trail) {
                 if (e.start >= pos) break;
@@ -23305,16 +23378,18 @@ class BibleSearchPlugin extends Plugin {
         while ((m = re.exec(text)) !== null) {
             let start = m.index + m[1].length;
             // 跳过引导分隔符后连续的破折号（如“——五11”里的第二个破折号），从真正内容位置开始解析，
-            // 否则第二个破折号会被当成内容开头，导致弱引用解析失败、范围被丢弃
+            // 否则第二个破折号会被当成内容开头，导致弱引用解析失败、范围被丢弃。
+            // 破折号后的空白同样跳过，避免把「- 八节」里的空格包进高亮。
             while (start < text.length && /[–—‐\-－]/.test(text[start])) start++;
+            while (start < text.length && /\s/.test(text[start])) start++;
             if (this.isCovered(start, coveredRanges)) { re.lastIndex = start + 1; continue; }
             // 按本处所在位置取上下文：书卷沿用左侧最近引用（可跨行、跨段落），章号沿用其结束章。
             // 本阶段左侧已解析出的结果更新，优先于共享时间线。
             const c = resolveCtx(start);
-            const tc = trailCtx(start);
+            const tc = trailCtx(start, c);
             const ctxBookId = tc.bookId != null ? tc.bookId : c.bookId;
             const ctxChapter = tc.chapter != null ? tc.chapter : c.chapter;
-            const book = ctxBookId != null ? BOOK_ID_MAP[ctxBookId] : null;
+            let book = ctxBookId != null ? BOOK_ID_MAP[ctxBookId] : null;
             if (!book) { re.lastIndex = start + 1; continue; }
             if (ctxChapter != null) runningChapter = ctxChapter;
             // 章上下文被句号清掉时，只有「明确的经节标记」才允许复用前文最后提到的章：
@@ -23330,8 +23405,15 @@ class BibleSearchPlugin extends Plugin {
                     }
                 }
             }
-            const ref = this.parseWeakRef(text.slice(start), book, runningChapter);
+            let ref = this.parseWeakRef(text.slice(start), book, runningChapter);
             if (!ref || ref.consumed <= 0) { re.lastIndex = start + 1; continue; }
+            // 裸节号按节号连续性校正书卷（避免被引文 / 对比书卷带偏）
+            const refined = this.refineWeakRefBook(ref, text.slice(start), book, runningChapter, resolveCtx, timeline, recentRefs, start);
+            if (refined.ref !== ref) {
+                ref = refined.ref;
+                book = refined.book;
+                if (ref.chapter != null) runningChapter = ref.chapter;
+            }
             // 弱引用内部可能显式切换了书卷（如“　俄3”依附约叁上下文），归属应以切换后的书卷为准
             const effBook = ref.book || book;
             let end = start + ref.consumed;
@@ -23385,6 +23467,36 @@ class BibleSearchPlugin extends Plugin {
         return matches;
     }
 
+    // 阶段6.5：句中裸节区间（如「这是四至六节所说到的」）。没有「章」字，章号沿用
+    // 上下文（优先当前章，章号被句号清掉时复用休眠章）。只认范围末尾紧跟「节」的写法。
+    findBareVerseRangeRefs(text, coveredRanges, resolveCtx, dormantChapter) {
+        const matches = [];
+        const re = /(.?)([一二三四五六七八九十百零〇]+|\d+)\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)节/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            const start = m.index + m[1].length;
+            const end = m.index + m[0].length;
+            // 左邻是数字或中文数字，说明还在更长的数词里（如「一九九四至六节」）
+            if (m[1] && /[\d一二三四五六七八九十百零〇]/.test(m[1])) { re.lastIndex = start + 1; continue; }
+            if (this.isCovered(start, coveredRanges)) { re.lastIndex = end; continue; }
+            const c = resolveCtx(start);
+            const book = c.bookId != null ? BOOK_ID_MAP[c.bookId] : null;
+            if (!book) { re.lastIndex = start + 1; continue; }
+            const chapter = c.chapter != null ? c.chapter : dormantChapter;
+            if (chapter == null || chapter < 1 || chapter > book.maxChapters) { re.lastIndex = start + 1; continue; }
+            const v1 = parseNumber(m[2]);
+            const v2 = parseNumber(m[3]);
+            if (isNaN(v1) || isNaN(v2) || v1 < 1 || v2 <= v1 || v2 > 176) { re.lastIndex = start + 1; continue; }
+            matches.push({
+                text: text.slice(start, end), start, end,
+                bookId: book.id, bookName: book.fullName, bookShortName: book.shortName,
+                allRefs: [{ chapter, verse: v1, verseEnd: v2, suffix: null, endChapter: null, endVerse: null }]
+            });
+            re.lastIndex = end;
+        }
+        return matches;
+    }
+
     // [start, end) 是否被成对的括号 / 引号包裹（如【16】「16」『16』（16））
     // 或前面带破折号（如“——16”）。这类位置上的数字几乎不可能是正文，可以放心当经节。
     isWrappedByPunct(text, start, end) {
@@ -23426,24 +23538,29 @@ class BibleSearchPlugin extends Plugin {
         return false;
     }
 
-    // 阶段7：动词引导的裸“N节”（如“看以西结二十八章，从十二节末句读起，到十七节”）。
-    // 这类节号前面是汉字（“从”“到”），不属于任何边界字符，前面六个阶段都抓不到；
-    // 动词本身不进入高亮，只把“十二节”“十七节”标成经文。
-    findVerbLeadVerseRefs(text, coveredRanges, resolveCtx, dormantChapter) {
+    // 阶段7：动词 / 连词引导的裸“N节”（如“从十二节…到十七节”“而十一节所说…”）。
+    // 这类节号前面是汉字，不属于任何边界字符，前面六个阶段都抓不到；
+    // 引导字本身不进入高亮，只把“十二节”“十一节”标成经文。
+    findVerbLeadVerseRefs(text, coveredRanges, resolveCtx, dormantChapter, timeline, recentRefs) {
         const matches = [];
-        const re = /(从|到|由)([一二三四五六七八九十百零〇]+|\d+)\s*节/g;
+        const re = /(从|到|由|而|但|又|也|则|即)([一二三四五六七八九十百零〇]+|\d+)\s*节/g;
         let m;
         while ((m = re.exec(text)) !== null) {
             const start = m.index + m[1].length;
             const end = m.index + m[0].length;
             if (this.isCovered(start, coveredRanges)) { re.lastIndex = end; continue; }
             const c = resolveCtx(start);
-            const book = c.bookId != null ? BOOK_ID_MAP[c.bookId] : null;
+            let book = c.bookId != null ? BOOK_ID_MAP[c.bookId] : null;
             if (!book) { re.lastIndex = end; continue; }
             let chapter = c.chapter != null ? c.chapter : dormantChapter;
             if (chapter == null) { re.lastIndex = end; continue; }
             const verse = parseNumber(m[2]);
             if (!(verse >= 1 && verse <= 200)) { re.lastIndex = end; continue; }
+            // 同样按节号连续性校正书卷，避免「而十一节」挂到引文所在卷
+            const proto = { chapter, verse, verseEnd: null, suffix: null, consumed: end - start };
+            const refined = this.refineWeakRefBook(proto, text.slice(start), book, chapter, resolveCtx, timeline, recentRefs, start);
+            book = refined.book;
+            chapter = refined.ref.chapter;
             matches.push({
                 text: text.slice(start, end), start, end,
                 bookId: book.id, bookName: book.fullName, bookShortName: book.shortName,
