@@ -154,7 +154,7 @@ const VERSE_BRACKET_CONTENT_RE = /^[\d一二三四五六七八九十百零〇～
 function isPureVerseBracketContent(content) {
     const s = content.trim().replace(/^(?:参看|参考|参|见)/, '').replace(/[\s　]/g, '');
     if (!s || !VERSE_BRACKET_CONTENT_RE.test(s)) return false;
-    if (/\d/.test(s) && /[一二三四五六七八九十百零〇]/.test(s)) return false;
+    if (/\d/.test(s) && /[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]/.test(s)) return false;
     return true;
 }
 
@@ -1374,7 +1374,7 @@ function parseConnectedChapterVerse(text, pos, book) {
     if (looksLikeDateOrThousands(text, pos)) return null;
     
     // 模式1: 中文数字章节 + 阿拉伯数字节 (如 "加五22" → 第五章第22节；也支持空格分隔，如“一 1”)
-    const m1 = remaining.match(/^([一二三四五六七八九十百零〇]+)[\s　]*(\d+)/);
+    const m1 = remaining.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)[\s　]*(\d+)/);
     if (m1) {
         const chapter = parseNumber(m1[1]);
         const verse = parseInt(m1[2]);
@@ -1385,7 +1385,7 @@ function parseConnectedChapterVerse(text, pos, book) {
     }
     
     // 模式2: 阿拉伯数字章节 + 中文数字节 (如 "约3十二" → 第三章第12节)
-    const m2 = remaining.match(/^(\d+)([一二三四五六七八九十百零〇]+)/);
+    const m2 = remaining.match(/^(\d+)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)/);
     if (m2) {
         const chapter = parseInt(m2[1]);
         const verse = parseNumber(m2[2]);
@@ -1427,7 +1427,7 @@ function parseConnectedChapterVerse(text, pos, book) {
     }
 
     // 模式4: 纯中文数字连写 (如 "约五十二" → 第五章第十二节)
-    const m4 = remaining.match(/^([一二三四五六七八九十百零〇]+)([一二三四五六七八九十百零〇]+)/);
+    const m4 = remaining.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)/);
     if (m4) {
         const chapter = parseNumber(m4[1]);
         const verse = parseNumber(m4[2]);
@@ -1553,7 +1553,8 @@ const NOTE_PUNC_RE = /[。，、；：？！“”「」『』（）()《》〈�
 
 // ==================== 工具函数 ====================
 function chineseToNumber(s) {
-    const numMap = { '零':0,'〇':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,'百':100 };
+    const numMap = { '零':0,'〇':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,'百':100,
+        '壹':1,'贰':2,'叁':3,'肆':4,'伍':5,'陆':6,'柒':7,'捌':8,'玖':9,'拾':10,'佰':100 };
     let result = 0, temp = 0;
     for (let i = 0; i < s.length; i++) {
         const char = s[i];
@@ -1569,7 +1570,7 @@ function chineseToNumber(s) {
     }
     return result + temp;
 }
-function isChineseNumber(s) { return /^[一二三四五六七八九十百零〇]+$/.test(s); }
+function isChineseNumber(s) { return /^[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾佰]+$/.test(s); }
 function parseNumber(s) {
     s = s.trim();
     s = normalizeFullWidthDigits(s);
@@ -1590,7 +1591,7 @@ function normalizeFullWidthDigits(s) {
 // book 为空时（尚未确定书卷的弱引用）跳过章号合法性检查，由调用方自行判断。
 function parseChapterRangeRef(text, pos, book) {
     const rest = text.slice(pos);
-    const m = rest.match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)[\s　]*[章篇]?[\s　]*[～~\-－至–—][\s　]*(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)[\s　]*[章篇]/);
+    const m = rest.match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[\s　]*[章篇]?[\s　]*[～~\-－至–—][\s　]*(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[\s　]*[章篇]/);
     if (!m) return null;
     const c1 = parseNumber(m[1]);
     const c2 = parseNumber(m[2]);
@@ -1601,6 +1602,22 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.3.4': `## [6.3.4] - 2026-12-02
+
+### 新增
+- **笔记区快速插入经文**：在笔记编辑区输入「；；弗1:1-4；;」或「;;神的儿女;;」，闭合分号后立即弹出经文选择弹窗，每页 50 条，可翻页、勾选。全角与半角分号都认，可混用；经文出处按引用精确展开到每一节，关键词按现有分词语法搜索；点插入后标记整段替换为经文正文，直接接回原位置。代码块与 frontmatter 内不触发。
+- **标记内书卷短拼补全**：输入「；；csj」「;;mtfy1:1」时弹出与侧边栏一致的书卷候选，↑↓ 选择、Enter/Tab 补全、Esc 取消；撞车短拼会补成唯一写法，补全后接着输入章号、闭合分号即可搜索。
+- **弹窗操作按钮**：快速插入弹窗新增「全选/取消、复制、投影」工具条；投影支持逐节、并列、混合三种模式；弹窗打开时默认不勾选，由自己挑选要插入的经文。
+
+### 修复
+- **大写数字经文引用**：「结叁十四章二十六节」「申叁十叁章二十五节」现在能正确识别为结 34:26、申 33:25；「约叁13」仍按约翰三书处理，不受影响。
+- **投影「返回上一个」保留位置**：返回上一版投影时恢复原来的页码与同一页内的滚动位置；顶部搜索框实时投影不再把打字前的页码清零。
+- **补全浮层定位**：候选浮层不再跑到屏幕左上角，会贴着输入位置弹出，下方空间不足时自动翻到上方。
+
+### 小提示
+- 快速插入只使用本地圣经数据，不联网；多条经文之间空一行。
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。
+`,
     '6.3.3': `## [6.3.3] - 2026-11-30
 
 ### 修复
@@ -3445,6 +3462,217 @@ class BibleFolderPickModal extends Modal {
     }
 }
 
+// ==================== 笔记区「；；查询；；」快速插入经文 ====================
+// 从光标所在行、光标之前的文本识别成对分号标记（全角/半角均可混用，如 ；；查询;;）。
+// 查询正文不含分号与换行，长度上限 120 字；超出不触发，避免误伤正文里的分号。
+// 返回 { query, fromCh, toCh }：fromCh/toCh 是标记在行内的起止字符位置（半开区间）。
+function extractQuickInsertMarker(lineText, cursorCh) {
+    const before = String(lineText == null ? '' : lineText).slice(0, Math.max(0, cursorCh));
+    const m = before.match(/([；;]{2})([^；;\n]{1,120}?)[；;]{2}\s*$/);
+    if (!m) return null;
+    const query = m[2].trim();
+    if (!query) return null;
+    const markerLen = m[0].replace(/\s*$/, '').length;
+    const fromCh = cursorCh - m[0].length;
+    return { query, fromCh, toCh: fromCh + markerLen };
+}
+
+// 光标是否正落在「；；」标记尚未闭合的那段短拼里（如输入到 ；；csj 或 ；；mtfy1）。
+// 只取标记内、光标前的部分交给侧边栏共用的 getAbbrTokenAtCaret，候选与补全规则完全一致。
+// 返回 { line, token, letters, start, end }：start/end 是字母段在整行里的字符位置。
+function quickInsertAbbrToken(lineText, cursorCh) {
+    const before = String(lineText == null ? '' : lineText).slice(0, Math.max(0, cursorCh));
+    // 最后一个未闭合的左标记：从行首找成对分号后，确认其后不再有右标记
+    const openRe = /[；;]{2}/g;
+    let lastOpen = -1, m;
+    while ((m = openRe.exec(before)) !== null) lastOpen = m.index + m[0].length;
+    if (lastOpen < 0) return null;
+    const inner = before.slice(lastOpen);
+    if (/[；;]/.test(inner)) return null; // 已经闭合，交给弹窗逻辑
+    const tok = getAbbrTokenAtCaret(inner, inner.length);
+    if (!tok) return null;
+    return {
+        line: 0,
+        token: tok.token,
+        letters: tok.letters,
+        start: lastOpen + tok.start,
+        end: lastOpen + tok.start + tok.letters.length
+    };
+}
+
+// 光标是否位于 frontmatter / 代码块内——这些位置不该触发经文插入。
+function quickInsertInNonProse(lines, line) {
+    const arr = Array.isArray(lines) ? lines : [];
+    if (arr.length && /^\s*---\s*$/.test(arr[0])) {
+        let end = -1;
+        for (let i = 1; i < arr.length; i++) {
+            if (/^\s*---\s*$/.test(arr[i])) { end = i; break; }
+        }
+        if (end === -1 ? line >= 1 : line <= end) return true;
+    }
+    let fences = 0;
+    for (let i = 0; i < line; i++) {
+        if (/^\s*(```|~~~)/.test(arr[i] || '')) fences++;
+    }
+    return fences % 2 === 1;
+}
+
+// 快速插入弹窗：50 条/页，勾选后整段替换笔记里的 ；；查询；； 标记。
+class BibleQuickInsertModal extends Modal {
+    constructor(app, plugin, query, results, editor, range, onDone) {
+        super(app);
+        this.plugin = plugin;
+        this.query = query;
+        this.results = Array.isArray(results) ? results : [];
+        this.editor = editor;
+        this.range = range;
+        this.onDone = typeof onDone === 'function' ? onDone : null;
+        this.page = 0;
+        this.pageSize = 50;
+    }
+
+    onOpen() {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.addClass('bible-quick-insert');
+        const head = contentEl.createDiv({ cls: 'bible-qi-head' });
+        head.createSpan({ cls: 'bible-qi-title', text: '快速插入经文' });
+        head.createSpan({ cls: 'bible-qi-query', text: this.query });
+        head.createSpan({ cls: 'bible-qi-count', text: '共 ' + this.results.length + ' 节' });
+        // 工具条：全选 / 取消、复制、投影（与经文弹窗一致的操作入口）
+        const tools = contentEl.createDiv({ cls: 'bible-qi-tools' });
+        this.selectAllBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '全选', attr: { type: 'button' } });
+        this.selectAllBtn.addEventListener('click', () => this.toggleAll());
+        tools.createEl('button', { cls: 'bible-qi-btn', text: '复制', attr: { type: 'button' } })
+            .addEventListener('click', () => this.copyPicked());
+        tools.createEl('button', { cls: 'bible-qi-btn', text: '投影', attr: { type: 'button' } })
+            .addEventListener('click', (e) => this.projectPicked(e.currentTarget || e.target));
+        this.listEl = contentEl.createDiv({ cls: 'bible-qi-list' });
+        const foot = contentEl.createDiv({ cls: 'bible-qi-foot' });
+        this.pageInfo = foot.createSpan({ cls: 'bible-qi-page' });
+        this.prevBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '上一页', attr: { type: 'button' } });
+        this.nextBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '下一页', attr: { type: 'button' } });
+        this.selInfo = foot.createSpan({ cls: 'bible-qi-sel' });
+        foot.createEl('button', { cls: 'bible-qi-btn', text: '取消', attr: { type: 'button' } })
+            .addEventListener('click', () => this.close());
+        foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '插入', attr: { type: 'button' } })
+            .addEventListener('click', () => this.insert());
+        this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.renderList(); } });
+        this.nextBtn.addEventListener('click', () => {
+            if ((this.page + 1) * this.pageSize < this.results.length) { this.page++; this.renderList(); }
+        });
+        this.renderList();
+    }
+
+    renderList() {
+        const list = this.listEl;
+        list.empty();
+        const total = this.results.length;
+        const pages = Math.max(1, Math.ceil(total / this.pageSize));
+        const start = this.page * this.pageSize;
+        const end = Math.min(start + this.pageSize, total);
+        for (let i = start; i < end; i++) {
+            const r = this.results[i];
+            const it = r && r.item;
+            if (!it) continue;
+            const row = list.createEl('label', { cls: 'bible-qi-row' });
+            const cb = row.createEl('input', { attr: { type: 'checkbox' } });
+            cb.checked = !!r.selected;
+            cb.addEventListener('change', () => {
+                r.selected = cb.checked;
+                row.toggleClass('is-selected', cb.checked);
+                this.updateSelInfo();
+            });
+            row.createSpan({ cls: 'bible-qi-ref', text: it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') });
+            row.createSpan({ cls: 'bible-qi-text', text: it.content || '' });
+            if (r.selected) row.addClass('is-selected');
+        }
+        if (!total) list.createDiv({ cls: 'bible-qi-empty', text: '没有匹配的经文' });
+        this.pageInfo.setText('第 ' + (this.page + 1) + '/' + pages + ' 页');
+        this.prevBtn.disabled = this.page <= 0;
+        this.nextBtn.disabled = this.page + 1 >= pages;
+        this.updateSelInfo();
+    }
+
+    updateSelInfo() {
+        const n = this.results.filter(r => r.selected).length;
+        this.selInfo.setText('已选 ' + n + ' 节');
+        this.selectAllBtn.setText(n === this.results.length ? '取消' : '全选');
+    }
+
+    toggleAll() {
+        const all = this.results.length > 0 && this.results.every(r => r.selected);
+        for (const r of this.results) r.selected = !all;
+        this.renderList();
+    }
+
+    copyPicked() {
+        const picked = this.results.filter(r => r.selected && r.item);
+        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        const text = this.plugin.formatQuickInsertText(picked);
+        this.plugin.copyToClipboard(text)
+            .then(() => new Notice('已复制 ' + picked.length + ' 节经文'))
+            .catch(() => new Notice('复制失败'));
+    }
+
+    projectPicked(anchorEl) {
+        const picked = this.results.filter(r => r.selected && r.item);
+        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        this.plugin.showPopupMenu(anchorEl || this.contentEl, [
+            { label: '逐节投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'focus') },
+            { label: '并列投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'parallel') },
+            { label: '混合投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'mixed') }
+        ]);
+    }
+
+    // 插入时从当前行重新定位闭合标记，确保整段替换掉「；；查询；；」。
+    // 弹窗在异步加载数据期间打开，用户可能又改过文本，触发时缓存的 range 会失效。
+    resolveQuickInsertRange() {
+        const fallback = this.range;
+        try {
+            if (!this.editor || typeof this.editor.getLine !== 'function' || !fallback) return fallback;
+            const line = fallback.from.line;
+            const text = this.editor.getLine(line);
+            if (typeof text !== 'string') return fallback;
+            const re = /[；;]{2}[^；;\n]{1,120}?[；;]{2}/g;
+            let m, best = null, bestScore = Infinity;
+            while ((m = re.exec(text)) !== null) {
+                const inner = m[0].slice(2, -2).trim();
+                const sameQuery = inner === String(this.query || '').trim();
+                const score = (sameQuery ? 0 : 100000) + Math.abs(m.index - fallback.from.ch);
+                if (score < bestScore) { bestScore = score; best = m; }
+            }
+            if (best) return { from: { line, ch: best.index }, to: { line, ch: best.index + best[0].length } };
+        } catch (e) { /* 定位失败用缓存 range */ }
+        return fallback;
+    }
+
+    insert() {
+        const picked = this.results.filter(r => r.selected && r.item);
+        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        const text = this.plugin.formatQuickInsertText(picked);
+        const range = this.resolveQuickInsertRange();
+        try {
+            this.editor.replaceRange(text, range.from, range.to);
+            const lines = text.split('\n');
+            const lastLine = lines[lines.length - 1];
+            this.editor.setCursor({
+                line: range.from.line + lines.length - 1,
+                ch: lines.length === 1 ? range.from.ch + text.length : lastLine.length
+            });
+        } catch (e) {
+            new Notice('插入经文失败：' + (e && e.message ? e.message : String(e)));
+            return;
+        }
+        this.close();
+    }
+
+    onClose() {
+        try { this.contentEl.empty(); } catch (e) { /* 忽略 */ }
+        if (this.onDone) { try { this.onDone(); } catch (e) { /* 忽略 */ } }
+    }
+}
+
 // ==================== 圣经解析器（多版本）====================
 class BibleParser {
     constructor(app, settings, pluginDir) {
@@ -3911,19 +4139,19 @@ class BibleSearchEngine {
             const vs = parseInt(match[2]);
             if (ch > 0 && vs > 0) return { chapter: ch, verse: vs };
         }
-        match = s.match(/^([一二三四五六七八九十百零〇]+):(\d+)$/);
+        match = s.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+):(\d+)$/);
         if (match) {
             const ch = chineseToNumber(match[1]);
             const vs = parseInt(match[2]);
             if (!isNaN(ch) && ch > 0 && vs > 0) return { chapter: ch, verse: vs };
         }
-        match = s.match(/^([一二三四五六七八九十百零〇]+)(\d+)$/);
+        match = s.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)(\d+)$/);
         if (match) {
             const ch = chineseToNumber(match[1]);
             const vs = parseInt(match[2]);
             if (!isNaN(ch) && ch > 0 && vs > 0) return { chapter: ch, verse: vs };
         }
-        match = s.match(/^(\d+)([一二三四五六七八九十百零〇]+)$/);
+        match = s.match(/^(\d+)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)$/);
         if (match) {
             const ch = parseInt(match[1]);
             const vs = chineseToNumber(match[2]);
@@ -3981,7 +4209,7 @@ class BibleSearchEngine {
                 return ranges;
             }
         }
-        m = token.match(/^([一二三四五六七八九十百零〇]+)(\d+)-(\d+)$/);
+        m = token.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)(\d+)-(\d+)$/);
         if (m) {
             const ch = chineseToNumber(m[1]);
             const vs = parseInt(m[2]);
@@ -3991,7 +4219,7 @@ class BibleSearchEngine {
                 return ranges;
             }
         }
-        m = token.match(/^([一二三四五六七八九十百零〇]+)(\d+)$/);
+        m = token.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)(\d+)$/);
         if (m) {
             const ch = chineseToNumber(m[1]);
             const vs = parseInt(m[2]);
@@ -4008,7 +4236,7 @@ class BibleSearchEngine {
                 return ranges;
             }
         }
-        m = token.match(/^([一二三四五六七八九十百零〇]+)$/);
+        m = token.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)$/);
         if (m) {
             const vs = chineseToNumber(m[1]);
             if (!isNaN(vs) && vs > 0) {
@@ -4025,7 +4253,7 @@ class BibleSearchEngine {
                 return ranges;
             }
         }
-        m = token.match(/^([一二三四五六七八九十百零〇]+)-([一二三四五六七八九十百零〇]+)$/);
+        m = token.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)-([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)$/);
         if (m) {
             const vs = chineseToNumber(m[1]);
             const endVs = chineseToNumber(m[2]);
@@ -4539,6 +4767,8 @@ class BibleProjectionOverlay {
         this.touchStartY = 0;
         // 投影内容历史：从注解出处 / 经文弹窗再次投影时先存档当前内容，便于返回上一层
         this._projHistory = [];
+        // 实时搜索开始前的画面快照（只在第一次实时投影时记，按回车正式投影时消费）
+        this._realtimeHistoryAnchor = null;
         // 顶部搜索框实时投影：去抖定时器 + 请求序号（序号用于丢弃已经过期的异步检索结果）
         this._quickSearchTimer = null;
         this._quickSearchSeq = 0;
@@ -5020,7 +5250,7 @@ class BibleProjectionOverlay {
             self._quickSearchTimer = null;
             if (self._closed || !self.quickSearchInput) return;
             const q = String(self.quickSearchInput.value == null ? '' : self.quickSearchInput.value).trim();
-            if (!q) return; // 空文本静默，保留上一版投影
+            if (!q) { this._realtimeHistoryAnchor = null; return; } // 空文本静默，保留上一版投影
             const seq = ++self._quickSearchSeq;
             self.projectQuery(q, { realtime: true, seq });
         }, typeof delay === 'number' ? delay : 350);
@@ -9978,6 +10208,7 @@ class BibleProjectionOverlay {
             this._projAbbr = null;
         }
         this.quickSearchInput = null;
+        this._realtimeHistoryAnchor = null;
         this.unwatchSidebar();
         // 处于桌面全屏时先退出全屏（否则关闭投影后 Obsidian 会一直停在全屏状态）；
         // 只退本投影自己的整屏，别把 Hymns 诗歌投影的整屏顺手关掉
@@ -10654,14 +10885,24 @@ class BibleProjectionOverlay {
     }
 
     // 把当前投影内容存档到历史栈（仅当确有内容时），便于之后「返回上一个投影内容」
-    pushProjectionHistory() {
-        if (!this.results || !this.results.length) return;
-        this._projHistory.push({
+    // state 用于实时搜索场景：存档「开始打字前」的画面，而不是已经被输入过程改掉的画面。
+    pushProjectionHistory(state) {
+        const snap = state || {
             results: this.results,
             mode: this.mode,
             currentSlide: this.currentSlide,
             showSource: this.showSource,
-            chapterPaged: this.chapterPaged
+            chapterPaged: this.chapterPaged,
+            scroll: this._snapshotProjScroll ? this._snapshotProjScroll() : null
+        };
+        if (!snap.results || !snap.results.length) return;
+        this._projHistory.push({
+            results: snap.results,
+            mode: snap.mode,
+            currentSlide: snap.currentSlide,
+            showSource: snap.showSource,
+            chapterPaged: !!snap.chapterPaged,
+            scroll: snap.scroll || null
         });
         if (this._projHistory.length > 30) this._projHistory.shift();
         this.updateBackBtn();
@@ -10671,6 +10912,7 @@ class BibleProjectionOverlay {
     goBackProjection() {
         const prev = this._projHistory.pop();
         if (!prev) return;
+        this._realtimeHistoryAnchor = null;
         this.results = prev.results;
         this.mode = prev.mode;
         this.showSource = prev.showSource;
@@ -10679,6 +10921,10 @@ class BibleProjectionOverlay {
         this.buildSlides();
         this.currentSlide = Math.min(Math.max(0, prev.currentSlide), Math.max(0, this.slides.length - 1));
         this.renderSlide();
+        // 长经文同一页里的滚动位置也要跟页码一起还原；只还原页码仍会「从头开始」。
+        if (prev.scroll && typeof this._restoreProjScroll === 'function') {
+            try { this._restoreProjScroll(prev.scroll, null); } catch (e) { /* 忽略 */ }
+        }
         const modeEl = this.overlay && this.overlay.querySelector('.bible-proj-mode-name');
         if (modeEl) modeEl.textContent = this.getModeName();
         const pageEl = this.overlay && this.overlay.querySelector('.bible-proj-page-num');
@@ -10694,8 +10940,26 @@ class BibleProjectionOverlay {
     // 用新的选中内容替换当前投影内容（原地更新，保持当前分屏/全屏状态，避免画面缩放跳动）
     reloadResults(results, mode, opts) {
         // 先存档当前内容：从注解出处 / 经文弹窗再次投影时，仍可返回到这一版投影。
-        // 实时投影（noHistory）不存档，否则每敲一个字都会往「返回」栈里塞一版碎片。
-        if (!(opts && opts.noHistory)) this.pushProjectionHistory();
+        // 实时投影（noHistory）不存档，否则每敲一个字都会往「返回」栈里塞一版碎片；
+        // 但要把「开始打字前」的页码和滚动位置留住，随后按回车正式投影时按这个快照存档，
+        // 否则实时检索已经把 currentSlide 清成 0，按 Z 返回就会从头开始。
+        if (opts && opts.noHistory) {
+            if (!this._realtimeHistoryAnchor && this.results && this.results.length) {
+                this._realtimeHistoryAnchor = {
+                    results: this.results,
+                    mode: this.mode,
+                    currentSlide: this.currentSlide,
+                    showSource: this.showSource,
+                    chapterPaged: this.chapterPaged,
+                    scroll: this._snapshotProjScroll ? this._snapshotProjScroll() : null
+                };
+            }
+        } else {
+            const anchor = this._realtimeHistoryAnchor;
+            this._realtimeHistoryAnchor = null;
+            if (anchor && anchor.results && anchor.results.length) this.pushProjectionHistory(anchor);
+            else this.pushProjectionHistory();
+        }
         this.results = results.filter(r => r.selected).sort((a, b) => a.order - b.order);
         // 整卷书查询（含侧边栏检索后直接投影）在并列模式下一章一页；
         // 侧边栏路径没有 opts，靠结果上带的 wholeBook 标记识别。
@@ -18135,6 +18399,12 @@ class BibleSearchPlugin extends Plugin {
         // 「打字守卫」：记录按键现场，供命令回调判断用户是不是正在打字（详见 installTypingGuard）
         this.installTypingGuard();
         this.register(() => document.removeEventListener('keydown', this._keydownRecorder, true));
+        // 笔记区 ；；短拼补全的方向键 / Enter / Tab / Esc：捕获阶段先处理，
+        // 避免编辑器把方向键当移动光标、Enter 当换行。
+        this._quickAbbrKeyHandler = (e) => this.handleQuickInsertAbbrKey(e);
+        document.addEventListener('keydown', this._quickAbbrKeyHandler, true);
+        this.register(() => document.removeEventListener('keydown', this._quickAbbrKeyHandler, true));
+        this.register(() => this.destroyQuickInsertAbbr());
 
         // 记录所有活着的视图实例：卸载时 workspace 的 leaf 查询可能漏掉弹出窗口 /
         // 折叠侧边栏里的延迟视图，届时还得靠这些引用把 DOM 清干净。
@@ -18554,6 +18824,14 @@ class BibleSearchPlugin extends Plugin {
             name: '打开三旧一新（当天读经进度）',
             callback: guarded(() => { void this.activateDailyView(); })
         });
+        // 笔记区 ；；查询；； 快速插入经文：闭合分号后自动弹窗。
+        // 用 workspace 事件而不是 DOM 监听，源码模式 / 实时预览都能覆盖。
+        this._quickInsertOpen = false;
+        this._quickInsertModal = null;
+        this.registerEvent(this.app.workspace.on('editor-change', (editor, info) => {
+            this._onQuickInsertEditorChange(editor, info);
+        }));
+
         this.addSettingTab(new BibleSettingTab(this.app, this));
 
         await this.migrateOldData();
@@ -20361,7 +20639,7 @@ class BibleSearchPlugin extends Plugin {
         const seen = new Set();
         let curBook = null;
         const NAMES = BOOK_SHORT_NAMES.filter(n => n !== '约一' && n !== '约二' && n !== '约三');
-        const cn = '[一二三四五六七八九十百零〇]';
+        const cn = '[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]';
         const numRe = new RegExp('^(' + cn + '+|\\d+)');
         for (const raw of s.split(/[；;、，,　]/)) {
             let part = raw.trim();
@@ -22012,6 +22290,302 @@ class BibleSearchPlugin extends Plugin {
         return 150;
     }
 
+    // ===== 笔记区「；；查询；；」快速插入经文 =====
+    // 查询既可以是经文出处（弗1:1-4），也可以是关键词（神的儿女）：两者都复用侧边栏
+    // 那套 parseQuery / search，只是结果不送到侧边栏，而是送到编辑区的选择弹窗。
+    buildQuickInsertResults(query) {
+        const results = [];
+        const primaryKey = this.getPrimaryVersionKey();
+        if (!primaryKey) return results;
+        const parsed = this.searchEngine.parseQuery(query);
+        this.ensureVerseIndex();
+        const hasRefs = !!(parsed.refs && parsed.refs.length);
+        const hasKeywords = !!(parsed.keywords && parsed.keywords.length);
+        if (hasRefs && !hasKeywords && !(parsed.noteRefs && parsed.noteRefs.length)) {
+            // 显式引用：展开到每一节；默认不勾选，由用户自己挑要插入的节
+            const seen = new Set();
+            for (const ref of parsed.refs) {
+                if (ref.bookId == null) continue;
+                const endCh = ref.endChapter || ref.startChapter;
+                for (let ch = ref.startChapter; ch <= endCh; ch++) {
+                    const vStart = ch === ref.startChapter ? (ref.startVerse || 1) : 1;
+                    const vEnd = ch === endCh
+                        ? ((ref.endVerse == null || ref.endVerse === Number.MAX_SAFE_INTEGER)
+                            ? this.getChapterVerseCount(ref.bookId, ch) : ref.endVerse)
+                        : this.getChapterVerseCount(ref.bookId, ch);
+                    for (let v = vStart; v <= vEnd; v++) {
+                        const key = ref.bookId + '-' + ch + '-' + v;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        const items = (this.verseIndex.get(key) || [])
+                            .filter(it => it.versionKey === primaryKey && it.type === 'verse');
+                        for (const it of items) results.push({ item: it, selected: false });
+                    }
+                }
+            }
+        } else {
+            // 关键词（含引用+关键词混合）：走侧边栏同一套搜索与分词
+            const found = this.searchEngine.search(query, ['verse'], 'all', [], primaryKey);
+            for (const r of found) { r.selected = false; results.push(r); }
+        }
+        return results;
+    }
+
+    // 沿用现有复制格式的经文正文：书卷章:节 + 正文，多条用空行分隔。
+    formatQuickInsertText(results) {
+        const lines = [];
+        for (const r of results) {
+            const it = r && r.item;
+            if (!it || it.type !== 'verse') continue;
+            lines.push(it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') + ' ' + it.content);
+        }
+        return lines.join('\n\n');
+    }
+
+    // 编辑器变更：闭合标记 → 弹结果窗；未闭合的短拼 → 弹书卷补全候选。
+    // 输入法合成中、代码块 / frontmatter、弹窗已开着都不触发。
+    _onQuickInsertEditorChange(editor, info) {
+        if (this._unloaded || this._quickInsertOpen) return;
+        try {
+            if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') return;
+            const cur = editor.getCursor('head') || editor.getCursor();
+            if (!cur || typeof cur.line !== 'number' || typeof cur.ch !== 'number') return;
+            const lineText = editor.getLine(cur.line);
+            const marker = extractQuickInsertMarker(lineText, cur.ch);
+            if (!marker) {
+                this.refreshQuickInsertAbbr(editor, cur, lineText);
+                return;
+            }
+            this.closeQuickInsertAbbr();
+            if (cur.ch !== marker.toCh) return;
+            const lines = [];
+            for (let i = 0; i <= cur.line; i++) lines.push(editor.getLine(i));
+            if (quickInsertInNonProse(lines, cur.line)) return;
+            marker.line = cur.line;
+            // 立即上锁：数据若尚未加载，await 期间的输入不能弹出第二个窗口
+            this._quickInsertOpen = true;
+            void this._openQuickInsert(editor, marker);
+        } catch (e) {
+            this._quickInsertOpen = false;
+        }
+    }
+
+    // ===== ；；标记内的书卷短拼补全（与侧边栏共用候选 / 样式）=====
+    refreshQuickInsertAbbr(editor, cur, lineText) {
+        if (this._quickInsertOpen || (this._lastKeydown && this._lastKeydown.composing)) return;
+        if (editor && cur && quickInsertInNonProse(this._qiLinesBefore(editor, cur.line), cur.line)) {
+            this.closeQuickInsertAbbr(); return;
+        }
+        const tok = quickInsertAbbrToken(lineText, cur.ch);
+        if (!tok) { this.closeQuickInsertAbbr(); return; }
+        const key = cur.line + '|' + tok.start + '|' + tok.letters.toLowerCase();
+        if (this._qiAbbrDismissed === key) { this.closeQuickInsertAbbr(); return; }
+        const cands = getBookAbbrSuggestions(tok.letters, 12);
+        if (!cands.length) { this.closeQuickInsertAbbr(); return; }
+        const st = this._qiAbbr || (this._qiAbbr = { el: null, list: null, foot: null, items: [], cands: [], index: 0, open: false });
+        st.editor = editor;
+        st.line = cur.line;
+        st.start = tok.start;
+        st.end = tok.end;
+        st.letters = tok.letters;
+        st.key = key;
+        this.renderQuickInsertAbbr(cands, isExactAbbrHit(tok.letters, cands));
+        this.positionQuickInsertAbbr(editor, cur);
+        // editor-change 触发时光标 DOM 位置可能还没落定，下一帧再校正一次
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                if (this._qiAbbr && this._qiAbbr.open && this._qiAbbr.key === key) this.positionQuickInsertAbbr(editor, cur);
+            });
+        }
+    }
+
+    _qiLinesBefore(editor, line) {
+        const out = [];
+        for (let i = 0; i <= line; i++) out.push(editor.getLine(i));
+        return out;
+    }
+
+    renderQuickInsertAbbr(cands, exactHit) {
+        const doc = document;
+        let st = this._qiAbbr;
+        if (!st) return;
+        if (!st.el) {
+            const el = doc.createElement('div');
+            el.className = 'bible-abbr-suggestion bible-quick-abbr';
+            const list = doc.createElement('div');
+            list.className = 'bible-abbr-suggestion-list';
+            const foot = doc.createElement('div');
+            foot.className = 'bible-abbr-suggestion-foot';
+            el.appendChild(list); el.appendChild(foot);
+            doc.body.appendChild(el);
+            st.el = el; st.list = list; st.foot = foot;
+        }
+        st.foot.textContent = exactHit
+            ? '已匹配 · Enter 确认 · Esc 取消 · 输入章号后闭合标记即可弹出经文'
+            : '↑↓ 选择 · Enter 补全 · Esc 取消';
+        const self = this;
+        st.list.textContent = '';
+        st.items = cands.map((c, i) => {
+            const row = doc.createElement('div');
+            row.className = 'bible-abbr-suggestion-item' + (i === 0 ? ' is-active' : '');
+            const name = doc.createElement('span');
+            name.className = 'bible-abbr-name'; name.textContent = c.fullName;
+            const short = doc.createElement('span');
+            short.className = 'bible-abbr-short'; short.textContent = c.shortName;
+            const code = doc.createElement('span');
+            code.className = 'bible-abbr-code'; code.textContent = c.fill || c.abbr;
+            row.appendChild(name); row.appendChild(short); row.appendChild(code);
+            const pick = (ev) => { if (ev && ev.preventDefault) ev.preventDefault(); self.pickQuickInsertAbbr(i); };
+            row.addEventListener('pointerdown', pick);
+            row.addEventListener('mousedown', pick);
+            st.list.appendChild(row);
+            return row;
+        });
+        st.cands = cands; st.index = 0; st.open = true;
+        st.el.style.display = 'flex';
+        st.el.classList.add('bible-abbr-open');
+    }
+
+    positionQuickInsertAbbr(editor, cur) {
+        const st = this._qiAbbr;
+        if (!st || !st.el) return;
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
+        const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+        // 坐标必须真实有效：coordsAtPos 在 editor-change 回调里偶尔返回全零，
+        // 直接采用会把浮层钉在左上角，所以这里必须校验（含视口范围）。
+        const valid = (r) => r && Number.isFinite(r.left) && Number.isFinite(r.top) &&
+            (r.left > 0 || r.top > 0) && r.left < vw && r.top < vh;
+        let rect = null;
+        // 1) 优先用 CodeMirror 真实光标 DOM（源码 / 实时预览都可用，最贴近输入位置）
+        try {
+            if (typeof document !== 'undefined' && editor && typeof editor.getWrapperElement === 'function') {
+                const wrap = editor.getWrapperElement();
+                if (wrap && typeof wrap.querySelector === 'function') {
+                    const dot = wrap.querySelector('.cm-cursor.cm-cursor-primary') || wrap.querySelector('.cm-cursor');
+                    if (dot && typeof dot.getBoundingClientRect === 'function') {
+                        const r = dot.getBoundingClientRect();
+                        if (valid(r)) rect = r;
+                    }
+                }
+            }
+        } catch (e) { /* 回退 */ }
+        // 2) editor.coordsAtPos（不传 mode，部分版本 'head' 会返回零矩形）
+        if (!rect) {
+            try {
+                if (editor && typeof editor.coordsAtPos === 'function') {
+                    const r = editor.coordsAtPos(cur);
+                    if (valid(r)) rect = r;
+                }
+            } catch (e) { /* 回退 */ }
+        }
+        // 3) 当前选区矩形
+        if (!rect) {
+            try {
+                if (typeof window !== 'undefined' && window.getSelection) {
+                    const sel = window.getSelection();
+                    if (sel && sel.rangeCount > 0) {
+                        const r = sel.getRangeAt(0).getBoundingClientRect();
+                        if (valid(r)) rect = r;
+                    }
+                }
+            } catch (e) { /* 回退 */ }
+        }
+        const anchorX = rect ? rect.left : Math.max(8, vw / 2 - 160);
+        const anchorY = rect ? rect.bottom : vh / 2;
+        const w = st.el.offsetWidth || 320;
+        const h = st.el.offsetHeight || 240;
+        // 横向：整体夹在视口内，右边界预留 8px
+        st.el.style.left = Math.max(4, Math.min(anchorX, vw - w - 8)) + 'px';
+        // 纵向：下方放不下就翻到锚点上方
+        const below = anchorY + 4;
+        st.el.style.top = (below + h > vh - 8 && (rect ? rect.top : 0) > h + 8)
+            ? Math.max(4, (rect ? rect.top : anchorY) - h - 4) + 'px'
+            : Math.max(4, Math.min(below, vh - h - 8)) + 'px';
+    }
+
+    closeQuickInsertAbbr() {
+        const st = this._qiAbbr;
+        if (!st || !st.open) return;
+        st.open = false;
+        if (st.el) { st.el.classList.remove('bible-abbr-open'); st.el.style.display = 'none'; }
+    }
+
+    destroyQuickInsertAbbr() {
+        const st = this._qiAbbr;
+        if (st && st.el && st.el.parentNode) { try { st.el.parentNode.removeChild(st.el); } catch (e) { /* 忽略 */ } }
+        this._qiAbbr = null;
+        this._qiAbbrDismissed = null;
+    }
+
+    moveQuickInsertAbbr(delta) {
+        const st = this._qiAbbr;
+        if (!st || !st.open || !st.items.length) return;
+        st.index = (st.index + delta + st.items.length) % st.items.length;
+        st.items.forEach((el, i) => el.classList.toggle('is-active', i === st.index));
+        try { st.items[st.index].scrollIntoView({ block: 'nearest' }); } catch (e) { /* 忽略 */ }
+    }
+
+    pickQuickInsertAbbr(i) {
+        const st = this._qiAbbr;
+        if (!st || !st.open) return;
+        const c = st.cands[i];
+        if (!c) return;
+        const fill = String(c.fill || c.abbr || '').toLowerCase();
+        // 选中后同一 token 不再反复弹（输入章号 / 闭合标记自然改变 key）
+        this._qiAbbrDismissed = st.key || null;
+        const editor = st.editor;
+        if (editor && typeof editor.replaceRange === 'function') {
+            try {
+                editor.replaceRange(fill, { line: st.line, ch: st.start }, { line: st.line, ch: st.end });
+                editor.setCursor({ line: st.line, ch: st.start + fill.length });
+            } catch (e) { /* 替换失败保持原样 */ }
+        }
+        this.closeQuickInsertAbbr();
+    }
+
+    handleQuickInsertAbbrKey(e) {
+        const st = this._qiAbbr;
+        if (!st || !st.open || !e) return;
+        if (e.isComposing || e.keyCode === 229) return;
+        const k = e.key;
+        if (k === 'ArrowDown' || k === 'ArrowUp') {
+            e.preventDefault(); e.stopPropagation();
+            this.moveQuickInsertAbbr(k === 'ArrowDown' ? 1 : -1);
+        } else if (k === 'Enter' || k === 'Tab') {
+            e.preventDefault(); e.stopPropagation();
+            this.pickQuickInsertAbbr(st.index);
+        } else if (k === 'Escape') {
+            e.preventDefault(); e.stopPropagation();
+            this._qiAbbrDismissed = st.key || null;
+            this.closeQuickInsertAbbr();
+        }
+    }
+
+    async _openQuickInsert(editor, marker) {
+        try {
+            if (!this.allItems || !this.allItems.length) await this.loadBibleData();
+            if (this._unloaded) { this._quickInsertOpen = false; return; }
+            const results = this.buildQuickInsertResults(marker.query);
+            if (!results.length) {
+                this._quickInsertOpen = false;
+                new Notice('未找到与「' + marker.query + '」匹配的经文');
+                return;
+            }
+            const range = {
+                from: { line: marker.line, ch: marker.fromCh },
+                to: { line: marker.line, ch: marker.toCh }
+            };
+            this._quickInsertModal = new BibleQuickInsertModal(
+                this.app, this, marker.query, results, editor, range,
+                () => { this._quickInsertOpen = false; this._quickInsertModal = null; }
+            );
+            this._quickInsertModal.open();
+        } catch (e) {
+            this._quickInsertOpen = false;
+            console.error('[Bible] 快速插入经文失败:', e);
+        }
+    }
+
 
     // 上下文跨段落（跨块元素）持久化：只写章节未写书卷时，沿用本文档前文中最后出现的书卷。
     // MarkdownPostProcessor 对每个块元素单独调用，局部变量无法跨块传递，因此存到实例上。
@@ -22342,7 +22916,7 @@ class BibleSearchPlugin extends Plugin {
         // 只匹配「中文数字章 + 阿拉伯数字节」：注文里几乎是经节专用的写法。
         // 纯阿拉伯连写（如“2026”“1500人”）风险太高，交给其它阶段处理，这里不碰。
         // 「甘 / 廿」= 二十：注文里的「三22」若前面是甘，就是二十三章22节。
-        const re = /([甘廿]?)([一二三四五六七八九十百零〇]{1,4})[\s　]*(\d{1,3})(?:[\s　]*[～~\-－至–—‐][\s　]*(\d{1,3}))?([上中下])?/g;
+        const re = /([甘廿]?)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]{1,4})[\s　]*(\d{1,3})(?:[\s　]*[～~\-－至–—‐][\s　]*(\d{1,3}))?([上中下])?/g;
         let m;
         while ((m = re.exec(text)) !== null) {
             const start = m.index;
@@ -22350,9 +22924,9 @@ class BibleSearchPlugin extends Plugin {
             // 前面紧挨着数字 / 中文数字时不从这里起跳，避免把「三十四15」切成「四15」；
             // 后面紧接中文数字也不算（说明还在一个数词里）
             const prev = start > 0 ? text[start - 1] : '';
-            if (/[0-9]/.test(prev) || /[一二三四五六七八九十百零〇]/.test(prev)) { re.lastIndex = start + 1; continue; }
+            if (/[0-9]/.test(prev) || /[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]/.test(prev)) { re.lastIndex = start + 1; continue; }
             const afterCh = text[end] || '';
-            if (/[一二三四五六七八九十百零〇]/.test(afterCh)) { re.lastIndex = start + 1; continue; }
+            if (/[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]/.test(afterCh)) { re.lastIndex = start + 1; continue; }
             if (this.isCovered(start, coveredRanges)) { re.lastIndex = end; continue; }
             const c = resolveCtx(start);
             const book = c.bookId != null ? BOOK_ID_MAP[c.bookId] : null;
@@ -22492,7 +23066,7 @@ class BibleSearchPlugin extends Plugin {
         if (looksLikeDateOrThousands(text, pos)) return null;
         // 「甘 / 廿」是「二十」的旧写（恢复本注文里写“利甘三22”＝利未记二十三章22节）。
         // 只在「甘/廿 + 中文数字 + 阿拉伯节号」的紧凑写法里认，“甘心”“甘四”等普通词不受影响。
-        const mGan = text.slice(pos).match(/^[甘廿]([一二三四五六七八九十百零〇]{1,3})[章篇]?\s*(?:第\s*)?(\d{1,3})[节]?/);
+        const mGan = text.slice(pos).match(/^[甘廿]([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]{1,3})[章篇]?\s*(?:第\s*)?(\d{1,3})[节]?/);
         if (mGan) {
             const chapter = 20 + parseNumber(mGan[1]);
             const verse = parseInt(mGan[2], 10);
@@ -22505,7 +23079,7 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 格式1: chapter:verse
-        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[:：]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[:：][ \t　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m1) {
             const chapter = parseNumber(m1[1]);
             const verse = parseNumber(m1[2]);
@@ -22518,13 +23092,13 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 格式2: chapter章[第]verse节
-        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[章篇]/);
+        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]/);
         if (m2) {
             const chapter = parseNumber(m2[1]);
             if (!isNaN(chapter) && chapter >= 1 && chapter <= book.maxChapters) {
                 pos += m2[0].length;
                 while (pos < text.length && /\s/.test(text[pos])) pos++;
-                const vm = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)[节]?/);
+                const vm = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[节]?/);
                 if (vm) {
                     const verse = parseNumber(vm[1]);
                     if (!isNaN(verse) && verse >= 1) {
@@ -22541,7 +23115,7 @@ class BibleSearchPlugin extends Plugin {
         // 格式2.5: 单章书卷 + 裸节号（如“俄3”“犹19~21”“约叁13”）→ 第1章该节。
         // 必须先于“连写”判断，否则“犹19”会被连写拆成 1:9
         if (book.maxChapters === 1) {
-            const m15 = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)(?![章篇:：])/);
+            const m15 = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)(?![章篇:：])/);
             if (m15) {
                 const verse = parseNumber(m15[1]);
                 if (!isNaN(verse) && verse >= 1) {
@@ -22568,7 +23142,7 @@ class BibleSearchPlugin extends Plugin {
             return { chapter: m3.chapter, verse: m3.verse, verseEnd: null, suffix, endChapter: null, endVerse: null, endPos: pos };
         }
         // 格式4: 只有章号
-        const m4 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)/);
+        const m4 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m4) {
             const chapter = parseNumber(m4[1]);
             if (!isNaN(chapter) && chapter >= 1 && chapter <= book.maxChapters) {
@@ -22601,7 +23175,7 @@ class BibleSearchPlugin extends Plugin {
     // 支持后缀（上/中/下）与范围（同章～节、跨章～章节）
     parseCnSpaceVerseRef(text, pos, book) {
         const remaining = text.slice(pos);
-        const m = remaining.match(/^([一二三四五六七八九十百零〇]+)[\s　]*(\d+)/);
+        const m = remaining.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)[\s　]*(\d+)/);
         if (!m) return null;
         const chapter = parseNumber(m[1]);
         const verse = parseNumber(m[2]);
@@ -22617,7 +23191,7 @@ class BibleSearchPlugin extends Plugin {
         if (rangeSep) {
             const q = p + rangeSep[0].length;
             // 跨章：中文章 + 阿拉伯节（如“二 3”）
-            const rc = text.slice(q).match(/^([一二三四五六七八九十百零〇]+)[\s　]*(\d+)/);
+            const rc = text.slice(q).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)[\s　]*(\d+)/);
             if (rc) {
                 const ch2 = parseNumber(rc[1]);
                 const v2 = parseNumber(rc[2]);
@@ -22645,7 +23219,7 @@ class BibleSearchPlugin extends Plugin {
     // 带「节」（第二节 / 16节说）、后接经文量词（章/篇）、数字、标点、范围、后缀或
     // 文末的，一律返回 false 照常解析。
     isProseContinuation(text, pos, spaceSep) {
-        const m = text.slice(pos).match(/^(第\s*)?([一二三四五六七八九十百零〇]+|\d+)(节)?/);
+        const m = text.slice(pos).match(/^(第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)(节)?/);
         if (!m || m[3]) return false;
         const rest = text.slice(pos + m[0].length).replace(/^[ \t　]*/, '');
         const next = rest[0] || '';
@@ -22667,7 +23241,7 @@ class BibleSearchPlugin extends Plugin {
         pos = skipGuideWords(text, pos);
         
         // 模式A: 章:节
-        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[:：]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[:：][ \t　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m1) {
             const chapter = parseNumber(m1[1]);
             const verse = parseNumber(m1[2]);
@@ -22676,7 +23250,7 @@ class BibleSearchPlugin extends Plugin {
                 const suffixMatch = text.slice(p).match(/^[上中下]半?/);
                 let suffix = suffixMatch ? suffixMatch[0] : null;
                 if (suffix) p += suffix.length;
-                const rangeMatch = text.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+                const rangeMatch = text.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
                 let verseEnd = null;
                 if (rangeMatch) {
                     verseEnd = parseNumber(rangeMatch[1]);
@@ -22707,7 +23281,7 @@ class BibleSearchPlugin extends Plugin {
                 const suffixMatch = text.slice(p).match(/^[上中下]半?/);
                 let suffix = suffixMatch ? suffixMatch[0] : null;
                 if (suffix) p += suffix.length;
-                const rangeMatch = text.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+                const rangeMatch = text.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
                 let verseEnd = null;
                 if (rangeMatch) {
                     verseEnd = parseNumber(rangeMatch[1]);
@@ -22721,7 +23295,7 @@ class BibleSearchPlugin extends Plugin {
                 return { chapter: lastChapter, verse, verseEnd, suffix, endPos: p };
             };
             const mNum = text.slice(pos).match(/^(?:第\s*)?(\d+)[节]?/);
-            const mCn = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+)[节]?/);
+            const mCn = text.slice(pos).match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)[节]?/);
             // 并列项里的数字若紧跟页码 / 册数等量词（「一节和一九九页」），不是同章经节
             if ((mNum && this.isNonVerseCount(text, pos, pos + mNum[0].length)) ||
                 (mCn && this.isNonVerseCount(text, pos, pos + mCn[0].length))) return null;
@@ -22737,13 +23311,13 @@ class BibleSearchPlugin extends Plugin {
         // 模式D: 章节节（中文量词）。
         // 注意：必须先于“连写”模式判断，否则“十四章十九节”这类延续项
         // 会被连写解析误拆成 十:4（如“六章五十七节下，十四章十九节”）
-        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[章篇]/);
+        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]/);
         if (m2) {
             const chapter = parseNumber(m2[1]);
             if (!isNaN(chapter) && chapter >= 1 && chapter <= book.maxChapters) {
                 let p = pos + m2[0].length;
                 while (p < text.length && /\s/.test(text[p])) p++;
-                const vm = text.slice(p).match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)[节]?/);
+                const vm = text.slice(p).match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[节]?/);
                 if (vm) {
                     const verse = parseNumber(vm[1]);
                     if (!isNaN(verse) && verse >= 1) {
@@ -22751,7 +23325,7 @@ class BibleSearchPlugin extends Plugin {
                         const suffixMatch = text.slice(p).match(/^[上中下]半?/);
                         let suffix = suffixMatch ? suffixMatch[0] : null;
                         if (suffix) p += suffix.length;
-                        const rangeMatch = text.slice(p).match(/^\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+                        const rangeMatch = text.slice(p).match(/^\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
                         let verseEnd = null;
                         if (rangeMatch) {
                             const ve = parseNumber(rangeMatch[1]);
@@ -22775,7 +23349,7 @@ class BibleSearchPlugin extends Plugin {
             const suffixMatch = text.slice(p).match(/^[上中下]半?/);
             let suffix = suffixMatch ? suffixMatch[0] : null;
             if (suffix) p += suffix.length;
-            const rangeMatch = text.slice(p).match(/^\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+            const rangeMatch = text.slice(p).match(/^\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
             let verseEnd = null;
             if (rangeMatch) {
                 verseEnd = parseNumber(rangeMatch[1]);
@@ -22796,7 +23370,7 @@ class BibleSearchPlugin extends Plugin {
         // 跨整章的范围：起点是整章引用时，右侧数字应解释为**结束章**（连同整章），
         // 而不是同章内的结束节——否则“创一～二”只会显示创世记一章的头两节。
         if (prevChapterOnly) {
-            const mc = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[章篇]?/);
+            const mc = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]?/);
             if (mc) {
                 const chapter = parseNumber(mc[1]);
                 if (!isNaN(chapter) && chapter > currentChapter && chapter <= book.maxChapters) {
@@ -22807,7 +23381,7 @@ class BibleSearchPlugin extends Plugin {
             return null;
         }
         // 尝试跨章: chapter:verse
-        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)[:：]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+        const m1 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[:：][ \t　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m1) {
             const chapter = parseNumber(m1[1]);
             const verse = parseNumber(m1[2]);
@@ -22816,7 +23390,7 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 尝试跨章: 中文章 + 空格/无 + 阿拉伯节（如“二 25”“二25”）
-        const mCn2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+)[\s　]*(\d+)/);
+        const mCn2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)[\s　]*(\d+)/);
         if (mCn2) {
             const chapter = parseNumber(mCn2[1]);
             const verse = parseNumber(mCn2[2]);
@@ -22827,7 +23401,7 @@ class BibleSearchPlugin extends Plugin {
         // 尝试跨章: chapterverse（仅限“中文章+阿拉伯节 / 阿拉伯章+中文节”的混合连写；
         // 纯阿拉伯“23”与纯中文“二十八”等按同章节号处理，避免“创一20～23”“八至二十八”
         // 被误拆为跨章引用）
-        const m2 = text.slice(pos).match(/^(([一二三四五六七八九十百零〇]+)(\d+)|(\d+)([一二三四五六七八九十百零〇]+))/);
+        const m2 = text.slice(pos).match(/^(([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)(\d+)|(\d+)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+))/);
         if (m2 && !/^\d+$/.test(m2[0])) {
             // 捕获组：1=外层；2/3=中文章+阿拉伯节；4/5=阿拉伯章+中文节
             const cStr = m2[2] || m2[4];
@@ -22839,7 +23413,7 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 同章范围: 只有节号
-        const m3 = text.slice(pos).match(/^([一二三四五六七八九十百零〇]+|\d+)/);
+        const m3 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m3) {
             const verse = parseNumber(m3[1]);
             if (!isNaN(verse) && verse >= 1) {
@@ -22876,7 +23450,7 @@ class BibleSearchPlugin extends Plugin {
             if (this.bracketHasBookName(cand.content)) continue;
             // 跳过纲目序号括号（如“（一）”“（四）”）——裸中文数字视为结构标记，非经文出处
             const bareCn = cand.content.trim().replace(/^(?:参看|参考|参)/, '');
-            if (/^[一二三四五六七八九十百零〇]+$/.test(bareCn)) continue;
+            if (/^[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+$/.test(bareCn)) continue;
             // 按本括号所在位置取上下文：优先沿用其左侧最近引用（含跨段落的书卷上下文）
             const c = resolveCtx(start);
             const book = c.bookId != null ? BOOK_ID_MAP[c.bookId] : null;
@@ -23004,7 +23578,7 @@ class BibleSearchPlugin extends Plugin {
     // 括号内弱引用没走 looksLikeProseNumber，靠这道守卫兜住书目 / 页码信息。
     isNonVerseCount(text, start, end) {
         const raw = text.slice(start, end);
-        if (!/^(?:第)?(?:[一二三四五六七八九十百零〇]+|\d+)节?$/.test(raw)) return false;
+        if (!/^(?:第)?(?:[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)节?$/.test(raw)) return false;
         const after = text.slice(end).replace(/^[ \t　]*/, '');
         return !!after && NON_VERSE_UNITS.has(after[0]);
     }
@@ -23018,7 +23592,7 @@ class BibleSearchPlugin extends Plugin {
     parseBareVerse(text, pos, lastChapter, book) {
         if (lastChapter == null) return null;
         const remaining = text.slice(pos);
-        const m = remaining.match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)节?/);
+        const m = remaining.match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)节?/);
         if (!m) return null;
         // 「第N」不带「节」只是序数词（「第二个警告」「第一，」「第三，」），不是经节。
         // 合法的「第二节 / 第16节」带「节」字；「第三章 / 三章第三节」由模式B处理。
@@ -23035,14 +23609,14 @@ class BibleSearchPlugin extends Plugin {
         let p = pos + m[0].length;
         let suffix = null, verseEnd = null;
         // ① 先后缀后范围：「16下～20节上」「20节下～22节中」
-        const sm = text.slice(p).match(/^([上中下])[\s　]*[～~\-－至–—‐][\s　]*([一二三四五六七八九十百零〇]+|\d+)节?([上中下])?/);
+        const sm = text.slice(p).match(/^([上中下])[\s　]*[～~\-－至–—‐][\s　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)节?([上中下])?/);
         if (sm) {
             const v2 = parseNumber(sm[2]);
             if (!isNaN(v2) && v2 > verse) { suffix = sm[1]; verseEnd = v2; p += sm[0].length; }
         }
         // ② 先范围（可带收尾的“节”与后缀）：「19～20节上」
         if (verseEnd == null) {
-            const rg = text.slice(p).match(/^[\s　]*[～~\-－至–—‐][\s　]*([一二三四五六七八九十百零〇]+|\d+)节?([上中下])?/);
+            const rg = text.slice(p).match(/^[\s　]*[～~\-－至–—‐][\s　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)节?([上中下])?/);
             if (rg) {
                 const v2 = parseNumber(rg[1]);
                 if (!isNaN(v2) && v2 > verse) { verseEnd = v2; p += rg[0].length; }
@@ -23092,7 +23666,7 @@ class BibleSearchPlugin extends Plugin {
             return { verseEnd: verseEnd, consumed: p };
         };
         // 模式A: 章:节
-        const m1 = remaining.match(/^([一二三四五六七八九十百零〇]+|\d+)[:：]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+        const m1 = remaining.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[:：][ \t　]*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
         if (m1) {
             const chapter = parseNumber(m1[1]);
             const verse = parseNumber(m1[2]);
@@ -23102,7 +23676,7 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 模式B: 章节节（中文量词）
-        const m2 = remaining.match(/^([一二三四五六七八九十百零〇]+|\d+)[章篇]\s*(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)[节]?/);
+        const m2 = remaining.match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]\s*(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[节]?/);
         if (m2) {
             const chapter = parseNumber(m2[1]);
             const verse = parseNumber(m2[2]);
@@ -23118,7 +23692,7 @@ class BibleSearchPlugin extends Plugin {
         }
         // 模式B3: 单章书卷 + 裸节号（如“俄3”“犹19~21”）→ 第1章该节
         if (currentBook.maxChapters === 1) {
-            const mB3 = remaining.match(/^(?:第\s*)?([一二三四五六七八九十百零〇]+|\d+)(?![章篇:：])/);
+            const mB3 = remaining.match(/^(?:第\s*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)(?![章篇:：])/);
             if (mB3) {
                 const verse = parseNumber(mB3[1]);
                 if (!isNaN(verse) && verse >= 1) {
@@ -23154,7 +23728,7 @@ class BibleSearchPlugin extends Plugin {
             // 连写解析出的数字若紧跟量词（「二〇五页」被拆成 20:5），同样是页码不是经文
             if (this.isNonVerseCount(text, pos, pos + m6.consumed)) return null;
             let p = pos + m6.consumed;
-            const rangeMatch = remaining.substring(m6.consumed).match(/^[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+            const rangeMatch = remaining.substring(m6.consumed).match(/^[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
             let verseEnd = null;
             if (rangeMatch) {
                 verseEnd = parseNumber(rangeMatch[1]);
@@ -23236,7 +23810,7 @@ class BibleSearchPlugin extends Plugin {
                     p += ref.consumed;
                     const refs = [{ chapter: ref.chapter, verse: ref.verse, verseEnd: ref.verseEnd, suffix: ref.suffix }];
                     // 检查范围
-                    const rangeMatch = trimmed.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)/);
+                    const rangeMatch = trimmed.slice(p).match(/^\s*[~～\-－至–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)/);
                     if (rangeMatch) {
                         const verseEnd = parseNumber(rangeMatch[1]);
                         if (!isNaN(verseEnd) && verseEnd >= ref.verse) {
@@ -23340,7 +23914,7 @@ class BibleSearchPlugin extends Plugin {
         const matches = [];
         // 前面必须是行首、空白或任意标点 / 符号（同阶段6，不再逐个枚举分隔符）；
         // 中文数字章 + 阿拉伯节；后面不跟数字（避免吃掉更长连写）
-        const re = /(^|[\s　\p{P}\p{S}])([一二三四五六七八九十百零〇]+)(\d+)(?![\d一二三四五六七八九十百零〇])/gu;
+        const re = /(^|[\s　\p{P}\p{S}])([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)(\d+)(?![\d一二三四五六七八九十百零〇])/gu;
         let m;
         while ((m = re.exec(text)) !== null) {
             const start = m.index + m[1].length;
@@ -23451,7 +24025,7 @@ class BibleSearchPlugin extends Plugin {
             if (coveredRanges.some(([s]) => s >= start && s < end)) { re.lastIndex = start + 1; continue; }
             // 括号 / 引号包裹的裸中文数字不作经文出处：
             // 纲目标记“（一）”“（四）”、行文中被引号引起来的“一”“三一”等，都是普通文字。
-            const isBareCn = /^[一二三四五六七八九十百零〇]+$/.test(matchedSlice);
+            const isBareCn = /^[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+$/.test(matchedSlice);
             const prevCh = start > 0 ? text[start - 1] : '';
             const closeM = text.slice(end).match(/^[\s　]*(.)/);
             const closeCh = closeM ? closeM[1] : '';
@@ -23463,7 +24037,7 @@ class BibleSearchPlugin extends Plugin {
             // 且紧跟着顿号，那它是纲目编号而不是经文出处，跳过以免误高亮。
             // 只认顿号、不认逗号：逗号是合法的并列延续分隔符（如“一2，一3，二4”）。
             const initSlice = text.slice(start, start + ref.consumed);
-            if (/^[一二三四五六七八九十百零〇]+$/.test(initSlice) &&
+            if (/^[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+$/.test(initSlice) &&
                 (text[start + ref.consumed] || '') === '、') { re.lastIndex = start + 1; continue; }
             // 裸数字最容易误伤（纲目标记“一”、正文“第五日”“31 岁”）：后面紧跟文字就不算经节。
             // 反过来，被 【】「」『』（）—— 之类符号包裹的节号后面是标点，能正常被认出来。
@@ -23485,7 +24059,7 @@ class BibleSearchPlugin extends Plugin {
     // 上下文（优先当前章，章号被句号清掉时复用休眠章）。只认范围末尾紧跟「节」的写法。
     findBareVerseRangeRefs(text, coveredRanges, resolveCtx, dormantChapter) {
         const matches = [];
-        const re = /(.?)([一二三四五六七八九十百零〇]+|\d+)\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇]+|\d+)节/g;
+        const re = /(.?)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)\s*[至～~\-－–—‐]\s*([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)节/g;
         let m;
         while ((m = re.exec(text)) !== null) {
             const start = m.index + m[1].length;
@@ -23531,7 +24105,7 @@ class BibleSearchPlugin extends Plugin {
         // 不作正文处理。真正需要拦的是没有「节」字的「第五日神说」「31 岁」这类。
         if (/节/.test(rawSlice)) return false;
         const slice = rawSlice.replace(/^第/, '').replace(/节$/, '');
-        const pureNum = /^[一二三四五六七八九十百零〇]+$/.test(slice) || /^\d+$/.test(slice);
+        const pureNum = /^[一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+$/.test(slice) || /^\d+$/.test(slice);
         if (!pureNum) return false;
         const afterSlice = text.slice(end);
         // 只跳过空格/制表符，换行保留下来作为“行尾边界”判断依据
@@ -23557,7 +24131,7 @@ class BibleSearchPlugin extends Plugin {
     // 引导字本身不进入高亮，只把“十二节”“十一节”标成经文。
     findVerbLeadVerseRefs(text, coveredRanges, resolveCtx, dormantChapter, timeline, recentRefs) {
         const matches = [];
-        const re = /(从|到|由|而|但|又|也|则|即)([一二三四五六七八九十百零〇]+|\d+)\s*节/g;
+        const re = /(从|到|由|而|但|又|也|则|即)([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)\s*节/g;
         let m;
         while ((m = re.exec(text)) !== null) {
             const start = m.index + m[1].length;

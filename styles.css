@@ -7869,4 +7869,38 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     border-radius: 5px; background: transparent; cursor: pointer;
 }
 
+/* ===== 笔记区 ；；查询；； 快速插入经文弹窗 ===== */
+/* 宽度交给 Obsidian 的 modal 容器决定：早先写死 720px 会撑破容器，正文右侧被裁切 */
+.bible-quick-insert { width: 100%; max-width: 100%; }
+.bible-qi-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.bible-qi-title { font-weight: 600; font-size: 14px; }
+.bible-qi-query { color: var(--text-accent); font-family: var(--font-monospace); font-size: 13px; }
+.bible-qi-count { margin-left: auto; opacity: .6; font-size: 12px; }
+.bible-qi-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.bible-qi-list {
+    max-height: 52vh; overflow-y: auto; overflow-x: hidden; padding: 4px;
+    border: 1px solid var(--background-modifier-border); border-radius: 6px;
+}
+.bible-qi-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; line-height: 1.5; }
+.bible-qi-row:hover { background: var(--background-modifier-hover); }
+.bible-qi-row.is-selected { background: var(--background-modifier-selected); }
+.bible-qi-row input[type="checkbox"] { margin-top: 4px; flex: 0 0 auto; }
+.bible-qi-ref { flex: 0 0 76px; font-weight: 600; color: var(--text-accent); font-size: 12px; padding-top: 1px; }
+.bible-qi-text {
+    flex: 1 1 auto; min-width: 0; font-size: 13px;
+    white-space: normal; overflow-wrap: anywhere; word-break: break-word;
+}
+.bible-qi-empty { padding: 24px; text-align: center; opacity: .6; }
+.bible-qi-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.bible-qi-page, .bible-qi-sel { font-size: 12px; opacity: .75; }
+.bible-qi-sel { margin-left: auto; }
+.bible-qi-btn {
+    padding: 4px 12px; font-size: 12px; cursor: pointer;
+    border: 1px solid var(--background-modifier-border); border-radius: 4px;
+    background: var(--background-primary); color: var(--text-normal);
+}
+.bible-qi-btn:hover { background: var(--background-modifier-hover); }
+.bible-qi-btn:disabled { opacity: .4; cursor: default; }
+.bible-qi-insert { background: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
+
 /* （注：内容由AI生成） */
