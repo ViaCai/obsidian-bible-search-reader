@@ -1135,9 +1135,10 @@ function projectionThemeLabel(id) {
 class ProjBookAbbrSuggestion {
     // mountEl 传投影覆盖层本身：按 D 进入全屏投影时覆盖层会进入浏览器 top layer，
     // 挂在 body 上的浮层（哪怕 z-index 更高）都会被挡住，只有挂进覆盖层内部才看得见。
-    constructor(input, onApply, mountEl) {
+    constructor(input, onApply, mountEl, opts) {
         this.input = input;
         this.onApply = typeof onApply === 'function' ? onApply : function () {};
+        this.opts = opts || {};
         this.mountEl = mountEl || (typeof document !== 'undefined' ? document.body : null);
         this.el = null;
         this.list = null;
@@ -1232,9 +1233,10 @@ class ProjBookAbbrSuggestion {
             this.foot = foot;
         }
         this.exactHit = !!exactHit;
+        // 提示文案可按使用场景覆盖：投影是「自动投影」，经文弹窗 / 侧边栏是「输入即搜索」
         if (this.foot) this.foot.textContent = this.exactHit
-            ? '已匹配 · 自动投影 · Enter 确认 · Esc 取消'
-            : '↑↓ 选择 · Enter 补全 · Esc 取消';
+            ? (this.opts.footConfirm || '已匹配 · 自动投影 · Enter 确认 · Esc 取消')
+            : (this.opts.footPick || '↑↓ 选择 · Enter 补全 · Esc 取消');
         const self = this;
         const list = this.list;
         list.textContent = '';
@@ -1615,6 +1617,17 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.3.6': `## [6.3.6] - 2026-12-04
+
+### 新增
+- **出处弹窗内搜索**：经文出处弹窗的标题行新增搜索框（在「出8:33」与「保留候选」之间），与侧边栏同一套方案——输入即搜、不用按确认键，支持书卷短拼补全（↑↓ 选择、Enter/Tab 补全、Esc 取消），每页 50 条，结果按节去重。
+- **快速插入弹窗查看串珠与注解**：设置里开启注解与串珠后，弹窗内的经文同样显示对应上标，点开即可查看；复制时只复制经文正文，不带注解与串珠的上标。
+- **出处点开上下文**：在快速插入弹窗里点经文出处，展开这节所在的上下文，以所点的这节为中心显示并高亮；点「返回」回到原来的位置，并高亮刚看过的那一节，接着挑经文时不会找不到地方。
+
+### 小提示
+- 弹窗搜索只使用本地圣经数据，不联网。
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。
+`,
     '6.3.5': `## [6.3.5] - 2026-12-03
 
 ### 修复
@@ -3554,6 +3567,41 @@ class BibleQuickInsertModal extends Modal {
         this.onDone = typeof onDone === 'function' ? onDone : null;
         this.page = 0;
         this.pageSize = 50;
+        // 勾选以「经文身份」为键跨视图保存：翻页、跳到某一节上下文再返回，勾选都不会丢
+        this.selKeys = [];
+        this.itemCache = new Map();
+        this.navStack = [];
+        this.view = { kind: 'results' };
+        // 沿用调用方传入的初始勾选（正常路径全部为 false，由用户自己挑）
+        for (const r of this.results) {
+            if (!r || !r.item) continue;
+            this.cacheItem(r.item);
+            if (r.selected && !this.isSelected(r.item)) this.selKeys.push(this.itemKey(r.item));
+        }
+    }
+
+    itemKey(it) {
+        if (!it) return '';
+        return [it.type || 'verse', it.bookId, it.chapter, it.verse, it.part || ''].join('-');
+    }
+
+    cacheItem(it) {
+        if (!it) return;
+        this.itemCache.set(this.itemKey(it), it);
+        return it;
+    }
+
+    isSelected(it) { return this.selKeys.indexOf(this.itemKey(it)) !== -1; }
+
+    toggleItem(it) {
+        const key = this.itemKey(it);
+        const i = this.selKeys.indexOf(key);
+        if (i === -1) { this.cacheItem(it); this.selKeys.push(key); }
+        else this.selKeys.splice(i, 1);
+    }
+
+    pickedItems() {
+        return this.selKeys.map(k => this.itemCache.get(k)).filter(it => it && it.type === 'verse');
     }
 
     onOpen() {
@@ -3561,9 +3609,13 @@ class BibleQuickInsertModal extends Modal {
         contentEl.empty();
         contentEl.addClass('bible-quick-insert');
         const head = contentEl.createDiv({ cls: 'bible-qi-head' });
+        this.backBtn = head.createEl('button', { cls: 'bible-qi-btn bible-qi-back', text: '‹ 返回', attr: { type: 'button' } });
+        this.backBtn.title = '回到跳转前的位置';
+        this.backBtn.style.display = 'none';
+        this.backBtn.addEventListener('click', () => this.goBack());
         head.createSpan({ cls: 'bible-qi-title', text: '快速插入经文' });
-        head.createSpan({ cls: 'bible-qi-query', text: this.query });
-        head.createSpan({ cls: 'bible-qi-count', text: '共 ' + this.results.length + ' 节' });
+        this.queryEl = head.createSpan({ cls: 'bible-qi-query', text: this.query });
+        this.countEl = head.createSpan({ cls: 'bible-qi-count', text: '共 ' + this.results.length + ' 节' });
         // 工具条：全选 / 取消、复制、投影（与经文弹窗一致的操作入口）
         const tools = contentEl.createDiv({ cls: 'bible-qi-tools' });
         this.selectAllBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '全选', attr: { type: 'button' } });
@@ -3582,58 +3634,314 @@ class BibleQuickInsertModal extends Modal {
             .addEventListener('click', () => this.close());
         foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '插入', attr: { type: 'button' } })
             .addEventListener('click', () => this.insert());
-        this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.renderList(); } });
+        this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.render({ restoreScroll: 0 }); } });
         this.nextBtn.addEventListener('click', () => {
-            if ((this.page + 1) * this.pageSize < this.results.length) { this.page++; this.renderList(); }
+            if ((this.page + 1) * this.pageSize < this.currentList().length) { this.page++; this.render({ restoreScroll: 0 }); }
         });
-        this.renderList();
+        this.render();
+        // 「注解 / 串珠」打开时补载数据，加载完重画一次，上标与面板即可用
+        if (this.plugin.settings && this.plugin.settings.showNotes && !this.plugin.notesData) {
+            Promise.resolve(this.plugin.loadNotesData()).then(() => {
+                if (this.listEl && this.listEl.isConnected) this.render();
+            }).catch(() => { /* 数据缺失时只显示纯文本 */ });
+        }
     }
 
-    renderList() {
-        const list = this.listEl;
-        list.empty();
-        const total = this.results.length;
+    // 当前视图的条目：搜索结果 / 某一章的上下文（统一返回经文条目本身）
+    currentList() {
+        if (this.view.kind === 'context') {
+            if (!this.view.items) {
+                this.view.items = this.plugin.buildQuickInsertChapterItems(this.view.bookId, this.view.chapter);
+            }
+            return this.view.items;
+        }
+        return this.results.map(r => (r && r.item) ? r.item : r).filter(Boolean);
+    }
+
+    render(opts) {
+        const opt = opts || {};
+        const list = this.currentList();
+        for (const it of list) this.cacheItem(it);
+        // 重画会清空列表，先记下当前滚动位置：未指定时沿用，返回时由调用方显式恢复
+        const keepScroll = typeof opt.restoreScroll === 'number' ? opt.restoreScroll : this.listScrollTop();
+        this._openPanel = null;
+        this.listEl.empty();
+        const total = list.length;
         const pages = Math.max(1, Math.ceil(total / this.pageSize));
+        if (this.page < 0) this.page = 0;
+        if (this.page >= pages) this.page = pages - 1;
         const start = this.page * this.pageSize;
         const end = Math.min(start + this.pageSize, total);
+        let focusRow = null;
         for (let i = start; i < end; i++) {
-            const r = this.results[i];
-            const it = r && r.item;
-            if (!it) continue;
-            const row = list.createEl('label', { cls: 'bible-qi-row' });
-            const cb = row.createEl('input', { attr: { type: 'checkbox' } });
-            cb.checked = !!r.selected;
-            cb.addEventListener('change', () => {
-                r.selected = cb.checked;
-                row.toggleClass('is-selected', cb.checked);
-                this.updateSelInfo();
-            });
-            row.createSpan({ cls: 'bible-qi-ref', text: it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') });
-            row.createSpan({ cls: 'bible-qi-text', text: it.content || '' });
-            if (r.selected) row.addClass('is-selected');
+            const rowEl = this.renderRow(list[i]);
+            if (!focusRow && this.isFocusItem(list[i])) focusRow = rowEl;
         }
-        if (!total) list.createDiv({ cls: 'bible-qi-empty', text: '没有匹配的经文' });
+        if (!total) this.listEl.createDiv({ cls: 'bible-qi-empty', text: '没有匹配的经文' });
+        // 上下文视图：把所点的这一节滚到列表中部；其余情况（翻页 / 返回）恢复指定位置
+        if (opt.focus && focusRow) this.scrollRowToCenter(focusRow);
+        else {
+            this.setListScroll(keepScroll);
+            // 返回后高亮的那一节若正好被滚出可视区，再把它居中，保证一眼能看到
+            if (opt.revealFocus && focusRow) this.revealRowIfHidden(focusRow);
+        }
+        this.backBtn.style.display = this.navStack.length ? 'inline-block' : 'none';
+        this.queryEl.setText(this.view.kind === 'context'
+            ? (this.view.bookShortName || '') + this.view.chapter + ' 章上下文'
+            : this.query);
+        this.countEl.setText('共 ' + total + ' 节');
         this.pageInfo.setText('第 ' + (this.page + 1) + '/' + pages + ' 页');
         this.prevBtn.disabled = this.page <= 0;
         this.nextBtn.disabled = this.page + 1 >= pages;
         this.updateSelInfo();
     }
 
+    renderRow(it) {
+        const row = this.listEl.createEl('label', { cls: 'bible-qi-row' });
+        // 从出处跳进上下文时高亮所点的那一节，便于一眼找回位置
+        if (this.isFocusItem(it)) row.addClass('is-context-focus');
+        const cb = row.createEl('input', { attr: { type: 'checkbox' } });
+        cb.checked = this.isSelected(it);
+        cb.addEventListener('change', () => {
+            this.toggleItem(it);
+            cb.checked = this.isSelected(it);
+            row.toggleClass('is-selected', cb.checked);
+            this.updateSelInfo();
+        });
+        row.toggleClass('is-selected', cb.checked);
+        // 出处：点击让弹窗切到该经文的上下文（整章），顶部「返回」回到跳转前的位置
+        const refEl = row.createSpan({ cls: 'bible-qi-ref', text: it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') });
+        refEl.title = '点击查看该经文的上下文（可用「返回」回到原处）';
+        refEl.addEventListener('click', (e) => {
+            e.preventDefault();      // 阻止 <label> 把这次点击当成勾选
+            e.stopPropagation();
+            this.openContext(it);
+        });
+        const textEl = row.createSpan({ cls: 'bible-qi-text' });
+        // 注解 / 串珠打开时带 ¹ ᵃ 上标；复制仍用 item.content（不含上标）
+        let panel = null;
+        if (this.plugin.settings && this.plugin.settings.showNotes && this.plugin.notesData) {
+            const nd = this.plugin.getVerseNotes(it.bookId, it.chapter, it.verse, it.part);
+            if (nd && nd.m && nd.m.length) {
+                panel = this.listEl.createDiv({ cls: 'bible-note-panel bible-qi-note-panel' });
+                panel.style.display = 'none';
+            }
+        }
+        if (panel) {
+            this.plugin.renderVerseTextWithMarkers(textEl, it, (kind, label) => this.toggleNotePanel(panel, it, kind, label));
+        } else {
+            textEl.setText(it.content || '');
+        }
+        return row;
+    }
+
+    toggleNotePanel(panel, it, kind, label) {
+        if (!panel) return;
+        const key = kind + ':' + label;
+        if (panel.style.display === 'block' && panel.getAttribute('data-note-key') === key) {
+            panel.style.display = 'none';
+            panel.removeAttribute('data-note-key');
+            if (this._openPanel === panel) this._openPanel = null;
+            return;
+        }
+        if (this._openPanel && this._openPanel !== panel) {
+            this._openPanel.style.display = 'none';
+            this._openPanel.removeAttribute('data-note-key');
+        }
+        this.fillNotePanel(panel, it, kind, label);
+        panel.setAttribute('data-note-key', key);
+        panel.style.display = 'block';
+        this._openPanel = panel;
+    }
+
+    // 只读的注解 / 串珠面板：不参与勾选（勾选只针对经文，复制也不含注 / 串上标）
+    fillNotePanel(panel, it, kind, label) {
+        panel.empty();
+        const nd = this.plugin.getVerseNotes(it.bookId, it.chapter, it.verse, it.part);
+        if (!nd) { panel.createDiv({ cls: 'bible-note-empty', text: '（无注解 / 串珠）' }); return; }
+        const notes = kind === 'r' ? [] : (nd.n || []).filter(n => n[0] === label);
+        const refs = kind === 'n' ? [] : (nd.r || []).filter(r => r[0] === label);
+        for (const n of notes) {
+            const row = panel.createDiv({ cls: 'bible-note-item' });
+            const body = row.createDiv({ cls: 'bible-note-content' });
+            body.createEl('span', { cls: 'bible-note-label bible-note-label-note', text: '注' + n[0] });
+            appendNoteBody(body, n[1], null, null);
+        }
+        for (const r of refs) {
+            const row = panel.createDiv({ cls: 'bible-note-item bible-note-item-ref' });
+            const head = row.createDiv({ cls: 'bible-note-ref-head' });
+            head.createEl('span', { cls: 'bible-note-label bible-note-label-ref', text: '串' + r[0] });
+            head.createEl('span', { cls: 'bible-note-refs', text: r[1] });
+            for (const tv of this.plugin.getChainReferencedVerses(r)) {
+                const vr = row.createDiv({ cls: 'bible-note-ref-verse' });
+                const addr = vr.createEl('span', { cls: 'bible-note-ref-addr', text: tv.bookShortName + tv.chapter + ':' + tv.verse + (tv.part || '') });
+                addr.title = '点击查看该节上下文（可用「返回」回到原处）';
+                addr.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this.openContext(tv);
+                });
+                vr.createEl('span', { cls: 'bible-note-ref-text', text: tv.content || '' });
+            }
+        }
+        if (!notes.length && !refs.length) panel.createDiv({ cls: 'bible-note-empty', text: '（无注解 / 串珠）' });
+    }
+
+    openContext(it) {
+        if (!it || it.bookId == null) return;
+        // 同一章里再点另一节：只移动高亮焦点，不再入栈，返回仍回到最初的跳转位置
+        if (this.view.kind === 'context' && this.view.bookId === it.bookId && this.view.chapter === it.chapter) {
+            this.focusContextOn(it);
+            return;
+        }
+        this.navStack.push({
+            view: this.view,
+            page: this.page,
+            scrollTop: this.listScrollTop()
+        });
+        this.view = {
+            kind: 'context',
+            bookId: it.bookId,
+            bookShortName: it.bookShortName,
+            chapter: it.chapter,
+            focusKey: ''
+        };
+        this.focusContextOn(it);
+    }
+
+    // 上下文里定位到某一节：算出它所在的页，并把该节设为高亮焦点
+    // （render 时会把该行滚到列表中部，而不是从本章第一节开始显示）
+    focusContextOn(it) {
+        const list = this.currentList();
+        const exactKey = this.itemKey(it);
+        const idx = this.findItemIndex(exactKey, this.looseItemKey(it));
+        this.view.focusKey = idx !== -1 ? this.itemKey(list[idx]) : exactKey;
+        this.page = idx !== -1 ? Math.floor(idx / this.pageSize) : 0;
+        this.render({ focus: true });
+    }
+
+    // 在「当前列表」里找某一节的索引：先精确匹配，再退到只比书卷 / 章 / 节的宽松匹配
+    findItemIndex(key, looseKey) {
+        if (!key) return -1;
+        const list = this.currentList();
+        let looseIdx = -1;
+        for (let i = 0; i < list.length; i++) {
+            if (this.itemKey(list[i]) === key) return i;
+            if (looseKey && looseIdx === -1 && this.looseItemKey(list[i]) === looseKey) looseIdx = i;
+        }
+        return looseIdx;
+    }
+
+    // 宽松键：只比书卷 / 章 / 节，忽略上（下）半节与类型，用于给焦点行兜底
+    looseItemKey(it) {
+        if (!it) return '';
+        return [it.bookId, it.chapter, it.verse].join('-');
+    }
+
+    // 搜索结果里也可能带焦点：从上下文返回后，高亮刚才查看的那一节
+    isFocusItem(it) {
+        return !!this.view.focusKey && this.itemKey(it) === this.view.focusKey;
+    }
+
+    listScrollTop() {
+        try { return (this.listEl && this.listEl.scrollTop) || 0; } catch (e) { return 0; }
+    }
+
+    setListScroll(top) {
+        try { if (this.listEl) this.listEl.scrollTop = Math.max(0, top || 0); } catch (e) { /* 忽略 */ }
+    }
+
+    // 让某一行尽量位于列表可视区中央；弹窗高度尚未稳定时下一帧再校正一次
+    scrollRowToCenter(rowEl) {
+        if (!rowEl) return;
+        const apply = () => {
+            try {
+                const list = this.listEl;
+                if (!list || rowEl.isConnected === false) return;
+                const vh = list.clientHeight || 0;
+                const rh = rowEl.offsetHeight || 0;
+                const top = rowEl.offsetTop || 0;
+                list.scrollTop = Math.max(0, top - Math.max(0, (vh - rh) / 2));
+            } catch (e) { /* 忽略：拿不到布局信息时保持默认位置 */ }
+        };
+        apply();
+        try {
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
+        } catch (e) { /* 忽略 */ }
+    }
+
+    // 恢复原滚动位置后，若某一行已被滚出可视区，再把它居中
+    revealRowIfHidden(rowEl) {
+        if (!rowEl) return;
+        try {
+            const list = this.listEl;
+            if (!list) return;
+            const vh = list.clientHeight || 0;
+            const top = rowEl.offsetTop || 0;
+            const rh = rowEl.offsetHeight || 0;
+            const cur = list.scrollTop || 0;
+            if (vh > 0 && (top < cur || top + rh > cur + vh)) this.scrollRowToCenter(rowEl);
+        } catch (e) { /* 忽略：拿不到布局信息时不额外滚动 */ }
+    }
+
+    goBack() {
+        if (!this.navStack.length) return;
+        const prev = this.navStack.pop();
+        // 离开时正在看的那一节：返回原来的列表后仍要高亮，方便快速找回刚才的位置
+        const leavingKey = this.view.kind === 'context' ? (this.view.focusKey || '') : '';
+        const prevFocusKey = prev.view ? prev.view.focusKey : '';
+        this.view = prev.view;
+        this.page = prev.page;
+        const idx = leavingKey ? this.findItemIndex(leavingKey) : -1;
+        if (idx === -1) {
+            // 返回的列表里没有这一节（如串珠跳到别的书卷再返回）：保留上一层原本的高亮
+            this.view.focusKey = prevFocusKey || '';
+            this.render({ restoreScroll: prev.scrollTop });
+            return;
+        }
+        this.view.focusKey = this.itemKey(this.currentList()[idx]);
+        const hitPage = Math.floor(idx / this.pageSize);
+        if (hitPage === prev.page) {
+            // 该节就在原来那一页：回到原来的滚动位置，高亮行若被滚出视野才再居中
+            this.render({ restoreScroll: prev.scrollTop, revealFocus: true });
+        } else {
+            this.page = hitPage;
+            this.render({ focus: true });
+        }
+    }
+
     updateSelInfo() {
-        const n = this.results.filter(r => r.selected).length;
+        const n = this.selKeys.length;
         this.selInfo.setText('已选 ' + n + ' 节');
-        this.selectAllBtn.setText(n === this.results.length ? '取消' : '全选');
+        const list = this.currentList();
+        const all = list.length > 0 && list.every(it => this.isSelected(it));
+        this.selectAllBtn.setText(all ? '取消' : '全选');
     }
 
     toggleAll() {
-        const all = this.results.length > 0 && this.results.every(r => r.selected);
-        for (const r of this.results) r.selected = !all;
-        this.renderList();
+        const list = this.currentList();
+        const all = list.length > 0 && list.every(it => this.isSelected(it));
+        if (all) {
+            for (const it of list) {
+                const i = this.selKeys.indexOf(this.itemKey(it));
+                if (i !== -1) this.selKeys.splice(i, 1);
+            }
+        } else {
+            for (const it of list) {
+                if (!this.isSelected(it)) { this.cacheItem(it); this.selKeys.push(this.itemKey(it)); }
+            }
+        }
+        this.render();
+    }
+
+    pickedForOutput() {
+        return this.pickedItems().map(it => ({ item: it, selected: true }));
     }
 
     copyPicked() {
-        const picked = this.results.filter(r => r.selected && r.item);
+        const picked = this.pickedForOutput();
         if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        // 复制只用 item.content（正文），不含注解 / 串珠上标
         const text = this.plugin.formatQuickInsertText(picked);
         this.plugin.copyToClipboard(text)
             .then(() => new Notice('已复制 ' + picked.length + ' 节经文'))
@@ -3641,7 +3949,7 @@ class BibleQuickInsertModal extends Modal {
     }
 
     projectPicked(anchorEl) {
-        const picked = this.results.filter(r => r.selected && r.item);
+        const picked = this.pickedForOutput();
         if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
         this.plugin.showPopupMenu(anchorEl || this.contentEl, [
             { label: '逐节投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'focus') },
@@ -3673,7 +3981,7 @@ class BibleQuickInsertModal extends Modal {
     }
 
     insert() {
-        const picked = this.results.filter(r => r.selected && r.item);
+        const picked = this.pickedForOutput();
         if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
         const text = this.plugin.formatQuickInsertText(picked);
         const range = this.resolveQuickInsertRange();
@@ -22356,9 +22664,25 @@ class BibleSearchPlugin extends Plugin {
         return results;
     }
 
+    // 快速插入弹窗里点出处后显示的「该节上下文」：主版本的整章经文，按节展开。
+    // 与侧边栏阅读页同一份 verseIndex，只取主版本，避免对照版本重复成两行。
+    buildQuickInsertChapterItems(bookId, chapter) {
+        const out = [];
+        const primaryKey = this.getPrimaryVersionKey();
+        if (!primaryKey || bookId == null) return out;
+        this.ensureVerseIndex();
+        const total = this.getChapterVerseCount(bookId, chapter);
+        for (let v = 1; v <= total; v++) {
+            const arr = this.verseIndex.get(bookId + '-' + chapter + '-' + v) || [];
+            for (const it of arr) {
+                if (it.versionKey === primaryKey && it.type === 'verse') out.push(it);
+            }
+        }
+        return out;
+    }
+
     // 沿用现有复制格式的经文正文：书卷章:节 + 正文，多条用空行分隔。
-    formatQuickInsertText(results) {
-        const lines = [];
+    formatQuickInsertText(results) {        const lines = [];
         for (const r of results) {
             const it = r && r.item;
             if (!it || it.type !== 'verse') continue;
@@ -24548,6 +24872,8 @@ class BibleSearchPlugin extends Plugin {
             e.stopPropagation();
             this.tooltipPopLevel(shell);
         });
+        // 搜索后点击出处要跳转的目标（默认是原引用；搜索时改为搜索结果的第一条）
+        let currentJumpMatch = null;
         const refEl = headerRow.createDiv({ cls: 'bible-inline-tooltip-ref', text: refText });
         // 与「经文搜索」一致：点击经文出处＝跳到阅读页看上下文（原来只有双击才跳）
         refEl.title = '点击跳转到圣经阅读视图的该处经文';
@@ -24555,8 +24881,18 @@ class BibleSearchPlugin extends Plugin {
             e.preventDefault();
             e.stopPropagation();
             this.removeCurrentTooltip();
-            this.jumpToBibleReader(match);
+            this.jumpToBibleReader(currentJumpMatch || match);
         });
+
+        // 标题行搜索框：放在经文出处与「保留候选」之间。识别出错时不用关掉弹窗，
+        // 直接按侧边栏同一套语法（出处 / 短拼 / 关键词 / 分词）重搜，结果 50 条一页。
+        const primaryKey = this.getPrimaryVersionKey();
+        const searchInput = headerRow.createEl('input', {
+            cls: 'bible-inline-tooltip-search',
+            attr: { type: 'text', placeholder: '输入即搜索 · 支持短拼' }
+        });
+        searchInput.title = '输入经文出处、短拼或关键词即时搜索（与侧边栏同一套规则，50 条 / 页）；清空或按 Esc 恢复原引用';
+        searchInput.addEventListener('click', (e) => e.stopPropagation());
 
         // 与「候选池」联动的检索视图（可能尚未打开；打开后即可与圣经搜索 / 圣经阅读的选中项一起投影）
         let view = this.getSearchView();
@@ -24634,6 +24970,12 @@ class BibleSearchPlugin extends Plugin {
             });
         }
 
+        // 搜索结果的翻页条（只在显示搜索结果时出现，原引用视图保持原样）
+        const pagerEl = tooltip.createDiv({ cls: 'bible-inline-tooltip-pager' });
+        const pagerPrev = pagerEl.createEl('button', { cls: 'bible-inline-tooltip-btn', text: '上一页' });
+        const pagerInfo = pagerEl.createEl('span', { cls: 'bible-inline-tooltip-pager-info', text: '' });
+        const pagerNext = pagerEl.createEl('button', { cls: 'bible-inline-tooltip-btn', text: '下一页' });
+
         // 记住弹窗字体大小
         const applyFontSize = (size) => {
             const s = Math.min(32, Math.max(10, size));
@@ -24664,9 +25006,6 @@ class BibleSearchPlugin extends Plugin {
             getView: () => view,
             refresh: () => { refreshOrders(); refreshTooltipNotePanels(); }
         };
-        if (verses.length === 0) {
-            contentEl.createDiv({ cls: 'bible-inline-tooltip-verse', text: '未找到经文' });
-        }
         // 超大范围（如“创三～五十章”＝48 整章上千节）一次性铺开会把界面拖住，
         // 这里限制渲染行数，余下的给出提示，需要通读时可双击标题直接跳到阅读视图。
         const MAX_TOOLTIP_ROWS = 400;
@@ -24682,129 +25021,149 @@ class BibleSearchPlugin extends Plugin {
                 openedNotePanel = null;
             }
         };
-        for (const v of renderVerses) {
-            const row = contentEl.createDiv({ cls: 'bible-inline-tooltip-verse' });
-            // 本节的注解 / 串珠面板容器：位置紧跟本节经文，默认隐藏（隐藏时不占位）
-            const verseNotePanel = contentEl.createDiv({ cls: 'bible-note-panel' });
-            verseNotePanel.style.display = 'none';
-            // 候选框：与圣经搜索 / 圣经阅读一致——未选中是空框，选中后直接显示选中顺序数字
-            const box = row.createDiv({ cls: 'bible-inline-tooltip-checkbox' });
-            box.title = '点击选中 / 取消此节经文';
-            const numEl = row.createEl('span', {
-                cls: 'bible-inline-tooltip-verse-num',
-                text: v.chapter + ':' + v.verse + (v.item.part || '')
-            });
-            // 点击「经文出处」＝跳到阅读页看上下文；点击经文内容仍是选中（见下方 row.click）
-            numEl.title = '点击跳转到圣经阅读视图的该节经文';
-            numEl.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                this.removeCurrentTooltip();
-                this.jumpToBibleReader({
-                    bookId: match.bookId,
-                    bookShortName: match.bookShortName,
-                    allRefs: [{ chapter: v.chapter, verse: v.verse, verseEnd: null, suffix: null, endChapter: null, endVerse: null }]
-                });
-            });
-            const textEl = row.createEl('span', { cls: 'bible-inline-tooltip-verse-text' });
-            // 恢复本注解 / 串珠：经文内嵌 ¹ ᵃ 上标，点击展开对应注解或串珠
-            const nd = this.getVerseNotes(match.bookId, v.chapter, v.verse, v.item.part);
-            // 经文里已内嵌 ¹ ᵃ 注 / 串上标（每条注 / 串都能点到），不再额外给「注N·串N」按钮
-            if (nd && nd.m && nd.m.length) {
-                this.renderTextWithMarkers(textEl, v.item.content, nd.m, (kind, label) => {
-                    // key 带上章/节/上(下)半节，避免不同经的「注1」「串1」被误判为同一面板
-                    const key = v.chapter + ':' + v.verse + (v.item.part || '') + ':' + kind + ':' + label;
-                    if (verseNotePanel.style.display === 'block' && verseNotePanel.getAttribute('data-note-key') === key) {
-                        // 收起注解/串珠面板时同步取消该条的选中：点击标记收起即视为「取消」该注解，
-                        // 否则面板收起后序号看不见、但「保留候选」计数仍把它算进去，造成不一致
-                        const wantKey = (kind === 'n' ? 'note' : 'chain') + ':' + v.item.bookId + ':' +
-                            v.chapter + ':' + v.verse + ':' + (v.item.part || '') + ':' + label;
-                        const selItem = this.getTooltipPool().map(p => p.item).find(it => it && it.noteKey === wantKey)
-                            || (view ? view.candidatePool.map(p => p.item).find(it => it && it.noteKey === wantKey) : null);
-                        if (selItem) {
-                            this.tooltipPoolRemove(selItem);
-                            if (view) view.poolSyncDeselect(selItem, false);
-                        }
-                        verseNotePanel.style.display = 'none';
-                        verseNotePanel.removeAttribute('data-note-key');
-                        openedNotePanel = null;
-                        if (view) view.updateKeepCandidatesUI();
-                        if (noteCtx && noteCtx.refresh) noteCtx.refresh();
-                        return;
-                    }
-                    // 展开新的一处前先收起当前已展开的那处（可能是同一节的另一条，也可能是别的节的）
-                    closeOpenedNotePanel();
-                    verseNotePanel._noteCtx = { nd: nd, v: v, kind: kind, label: label };
-                    this.fillTooltipNotePanel(verseNotePanel, nd, v, kind, label, noteCtx);
-                    verseNotePanel.setAttribute('data-note-key', key);
-                    verseNotePanel.style.display = 'block';
-                    openedNotePanel = verseNotePanel;
-                });
-            } else {
-                textEl.setText(v.item.content);
+        // 渲染一组行：原引用视图、搜索结果、搜索结果的每一页都复用这套行结构，
+        // 选中 / 并 / 注解 / 对照 / 复制 / 投影因此完全一致。
+        const renderRows = (list, opts) => {
+            const showBook = !!(opts && opts.showBook);
+            contentEl.empty();
+            rows.length = 0;
+            openedNotePanel = null;
+            if (!list || !list.length) {
+                contentEl.createDiv({ cls: 'bible-inline-tooltip-verse', text: '未找到经文' });
+                return;
             }
-            // 「并」标签：与圣经搜索 / 圣经阅读一致，选中后显示，点击切换并列
-            const sideTag = row.createDiv({ cls: 'bible-inline-tooltip-side-tag' });
-            sideTag.title = '与前一节并列显示（混合投影时合并到同一页）';
-            const r = { row: row, box: box, sideTag: sideTag, verse: v, selected: false, sideBySide: false };
-            rows.push(r);
-            // 多版本对照：与检索页 / 阅读页一致，主版本下面按版本顺序显示其它已启用版本。
-            // 对照行也有自己的候选框，点内容即可选中，复制 / 投影会一并带上。
-            try {
-                const cmpList = this.getTooltipCompareItems(match.bookId, v.chapter, v.verse, v.item.type, v.item.part);
-                for (const cmp of cmpList) {
-                    const cmpRow = contentEl.createDiv({ cls: 'bible-inline-tooltip-verse bible-inline-tooltip-compare-row' });
-                    const cmpBox = cmpRow.createDiv({ cls: 'bible-inline-tooltip-checkbox' });
-                    cmpBox.title = '点击选中 / 取消此对照版本';
-                    // 与主版本行保持同一左结构（候选框 + 与「章:节」等宽的隐形占位），
-                    // 让对照经文首字与主版本经文首字左对齐；不再显示版本名，直接呈现对照经文内容。
-                    const cmpNumSpacer = cmpRow.createEl('span', { cls: 'bible-inline-tooltip-num-spacer', text: numEl.textContent || '' });
-                    cmpNumSpacer.setAttribute('aria-hidden', 'true');
-                    cmpRow.createEl('span', { cls: 'bible-inline-tooltip-verse-text bible-inline-tooltip-compare-text', text: cmp.item.content });
-                    const cmpSide = cmpRow.createDiv({ cls: 'bible-inline-tooltip-side-tag' });
-                    cmpSide.title = '与前一节并列显示（混合投影时合并到同一页）';
-                    const cr = {
-                        row: cmpRow, box: cmpBox, sideTag: cmpSide,
-                        verse: { chapter: v.chapter, verse: v.verse, item: cmp.item },
-                        selected: false, sideBySide: false, isCompare: true
-                    };
-                    rows.push(cr);
-                    // 「保留候选」开启时对照版可能只留在候选池里（重开弹窗后 tooltipPool 没记录），
-                    // 两个来源都查，避免行显示未选中、池里却仍留着，导致全选 / 取消状态不一致。
-                    const cmpInPool = view ? view.poolIndexOf(cmp.item, false) !== -1 : false;
-                    if (cmpInPool || this.tooltipPoolIndexOf(cmp.item) !== -1) cr.selected = true;
-                    cmpBox.addEventListener('click', (e) => { e.stopPropagation(); setRowChecked(cr, !cr.selected); });
-                    cmpSide.addEventListener('click', (e) => { e.stopPropagation(); toggleRowSideBySide(cr); });
-                    cmpRow.addEventListener('click', (e) => {
-                        if (e.target === cmpBox || e.target === cmpSide) return;
-                        setRowChecked(cr, !cr.selected);
+            for (const v of list) {
+                const rowBookId = v.item.bookId != null ? v.item.bookId : match.bookId;
+                const rowBookShort = v.item.bookShortName || match.bookShortName;
+                const row = contentEl.createDiv({ cls: 'bible-inline-tooltip-verse' });
+                // 本节的注解 / 串珠面板容器：位置紧跟本节经文，默认隐藏（隐藏时不占位）
+                const verseNotePanel = contentEl.createDiv({ cls: 'bible-note-panel' });
+                verseNotePanel.style.display = 'none';
+                // 候选框：与圣经搜索 / 圣经阅读一致——未选中是空框，选中后直接显示选中顺序数字
+                const box = row.createDiv({ cls: 'bible-inline-tooltip-checkbox' });
+                box.title = '点击选中 / 取消此节经文';
+                const numEl = row.createEl('span', {
+                    cls: 'bible-inline-tooltip-verse-num',
+                    text: (showBook ? (v.item.bookShortName || '') : '') + v.chapter + ':' + v.verse + (v.item.part || '')
+                });
+                // 点击「经文出处」＝跳到阅读页看上下文；点击经文内容仍是选中（见下方 row.click）
+                numEl.title = '点击跳转到圣经阅读视图的该节经文';
+                numEl.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this.removeCurrentTooltip();
+                    this.jumpToBibleReader({
+                        bookId: rowBookId,
+                        bookShortName: rowBookShort,
+                        allRefs: [{ chapter: v.chapter, verse: v.verse, verseEnd: null, suffix: null, endChapter: null, endVerse: null }]
                     });
+                });
+                const textEl = row.createEl('span', { cls: 'bible-inline-tooltip-verse-text' });
+                // 恢复本注解 / 串珠：经文内嵌 ¹ ᵃ 上标，点击展开对应注解或串珠
+                const nd = this.getVerseNotes(rowBookId, v.chapter, v.verse, v.item.part);
+                // 经文里已内嵌 ¹ ᵃ 注 / 串上标（每条注 / 串都能点到），不再额外给「注N·串N」按钮
+                if (nd && nd.m && nd.m.length) {
+                    this.renderTextWithMarkers(textEl, v.item.content, nd.m, (kind, label) => {
+                        // key 带上章/节/上(下)半节，避免不同经的「注1」「串1」被误判为同一面板
+                        const key = v.chapter + ':' + v.verse + (v.item.part || '') + ':' + kind + ':' + label;
+                        if (verseNotePanel.style.display === 'block' && verseNotePanel.getAttribute('data-note-key') === key) {
+                            // 收起注解/串珠面板时同步取消该条的选中：点击标记收起即视为「取消」该注解，
+                            // 否则面板收起后序号看不见、但「保留候选」计数仍把它算进去，造成不一致
+                            const wantKey = (kind === 'n' ? 'note' : 'chain') + ':' + rowBookId + ':' +
+                                v.chapter + ':' + v.verse + ':' + (v.item.part || '') + ':' + label;
+                            const selItem = this.getTooltipPool().map(p => p.item).find(it => it && it.noteKey === wantKey)
+                                || (view ? view.candidatePool.map(p => p.item).find(it => it && it.noteKey === wantKey) : null);
+                            if (selItem) {
+                                this.tooltipPoolRemove(selItem);
+                                if (view) view.poolSyncDeselect(selItem, false);
+                            }
+                            verseNotePanel.style.display = 'none';
+                            verseNotePanel.removeAttribute('data-note-key');
+                            openedNotePanel = null;
+                            if (view) view.updateKeepCandidatesUI();
+                            if (noteCtx && noteCtx.refresh) noteCtx.refresh();
+                            return;
+                        }
+                        // 展开新的一处前先收起当前已展开的那处（可能是同一节的另一条，也可能是别的节的）
+                        closeOpenedNotePanel();
+                        verseNotePanel._noteCtx = { nd: nd, v: v, kind: kind, label: label };
+                        this.fillTooltipNotePanel(verseNotePanel, nd, v, kind, label, noteCtx);
+                        verseNotePanel.setAttribute('data-note-key', key);
+                        verseNotePanel.style.display = 'block';
+                        openedNotePanel = verseNotePanel;
+                    });
+                } else {
+                    textEl.setText(v.item.content);
                 }
-            } catch (err) { /* 忽略：对照数据缺失不影响主版本显示 */ }
-            // 重新打开弹窗时恢复勾选：候选项可能在候选池中（已勾选「保留候选」），
-            // 也可能只保存在弹窗自己的候选库中（未勾选「保留候选」时依然保留）
-            const inPool = view ? view.poolIndexOf(v.item, false) !== -1 : false;
-            const ownIdx = this.tooltipPoolIndexOf(v.item);
-            if (inPool || ownIdx !== -1) {
-                r.selected = true;
-                r.sideBySide = inPool ? !!view.getPoolEntry(v.item, false).sideBySide : !!this.getTooltipPool()[ownIdx].sideBySide;
-                // 若「保留候选」是在其它页面开启的，打开弹窗时把本弹窗的候选补进候选池
-                if (!inPool && view && view.keepCandidates) view.poolSyncSelect(v.item, false, r.sideBySide, 'tooltip', sessionKey);
+                // 「并」标签：与圣经搜索 / 圣经阅读一致，选中后显示，点击切换并列
+                const sideTag = row.createDiv({ cls: 'bible-inline-tooltip-side-tag' });
+                sideTag.title = '与前一节并列显示（混合投影时合并到同一页）';
+                const r = { row: row, box: box, sideTag: sideTag, verse: v, selected: false, sideBySide: false };
+                rows.push(r);
+                // 多版本对照：与检索页 / 阅读页一致，主版本下面按版本顺序显示其它已启用版本。
+                // 对照行也有自己的候选框，点内容即可选中，复制 / 投影会一并带上。
+                try {
+                    const cmpList = this.getTooltipCompareItems(rowBookId, v.chapter, v.verse, v.item.type, v.item.part);
+                    for (const cmp of cmpList) {
+                        const cmpRow = contentEl.createDiv({ cls: 'bible-inline-tooltip-verse bible-inline-tooltip-compare-row' });
+                        const cmpBox = cmpRow.createDiv({ cls: 'bible-inline-tooltip-checkbox' });
+                        cmpBox.title = '点击选中 / 取消此对照版本';
+                        // 与主版本行保持同一左结构（候选框 + 与「章:节」等宽的隐形占位），
+                        // 让对照经文首字与主版本经文首字左对齐；不再显示版本名，直接呈现对照经文内容。
+                        const cmpNumSpacer = cmpRow.createEl('span', { cls: 'bible-inline-tooltip-num-spacer', text: numEl.textContent || '' });
+                        cmpNumSpacer.setAttribute('aria-hidden', 'true');
+                        cmpRow.createEl('span', { cls: 'bible-inline-tooltip-verse-text bible-inline-tooltip-compare-text', text: cmp.item.content });
+                        const cmpSide = cmpRow.createDiv({ cls: 'bible-inline-tooltip-side-tag' });
+                        cmpSide.title = '与前一节并列显示（混合投影时合并到同一页）';
+                        const cr = {
+                            row: cmpRow, box: cmpBox, sideTag: cmpSide,
+                            verse: { chapter: v.chapter, verse: v.verse, item: cmp.item },
+                            selected: false, sideBySide: false, isCompare: true
+                        };
+                        rows.push(cr);
+                        // 「保留候选」开启时对照版可能只留在候选池里（重开弹窗后 tooltipPool 没记录），
+                        // 两个来源都查，避免行显示未选中、池里却仍留着，导致全选 / 取消状态不一致。
+                        const cmpInPool = view ? view.poolIndexOf(cmp.item, false) !== -1 : false;
+                        if (cmpInPool || this.tooltipPoolIndexOf(cmp.item) !== -1) cr.selected = true;
+                        cmpBox.addEventListener('click', (e) => { e.stopPropagation(); setRowChecked(cr, !cr.selected); });
+                        cmpSide.addEventListener('click', (e) => { e.stopPropagation(); toggleRowSideBySide(cr); });
+                        cmpRow.addEventListener('click', (e) => {
+                            if (e.target === cmpBox || e.target === cmpSide) return;
+                            setRowChecked(cr, !cr.selected);
+                        });
+                    }
+                } catch (err) { /* 忽略：对照数据缺失不影响主版本显示 */ }
+                // 重新打开弹窗时恢复勾选：候选项可能在候选池中（已勾选「保留候选」），
+                // 也可能只保存在弹窗自己的候选库中（未勾选「保留候选」时依然保留）
+                const inPool = view ? view.poolIndexOf(v.item, false) !== -1 : false;
+                const ownIdx = this.tooltipPoolIndexOf(v.item);
+                if (inPool || ownIdx !== -1) {
+                    r.selected = true;
+                    r.sideBySide = inPool ? !!view.getPoolEntry(v.item, false).sideBySide : !!this.getTooltipPool()[ownIdx].sideBySide;
+                    // 若「保留候选」是在其它页面开启的，打开弹窗时把本弹窗的候选补进候选池
+                    if (!inPool && view && view.keepCandidates) view.poolSyncSelect(v.item, false, r.sideBySide, 'tooltip', sessionKey);
+                }
+                box.addEventListener('click', (e) => { e.stopPropagation(); setRowChecked(r, !r.selected); });
+                sideTag.addEventListener('click', (e) => { e.stopPropagation(); toggleRowSideBySide(r); });
+                // 点击整行切换选中（点击候选框 / 并标签由上面各自处理）
+                row.addEventListener('click', (e) => {
+                    if (e.target === box || e.target === sideTag) return;
+                    // 出处已有自己的 click（跳阅读页），别再冒泡成「选中这一节」
+                    if (e.target === numEl || (e.target && e.target.closest && e.target.closest('.bible-inline-tooltip-verse-num'))) return;
+                    setRowChecked(r, !r.selected);
+                });
             }
-            box.addEventListener('click', (e) => { e.stopPropagation(); setRowChecked(r, !r.selected); });
-            sideTag.addEventListener('click', (e) => { e.stopPropagation(); toggleRowSideBySide(r); });
-            // 点击整行切换选中（点击候选框 / 并标签由上面各自处理）
-            row.addEventListener('click', (e) => {
-                if (e.target === box || e.target === sideTag) return;
-                // 出处已有自己的 click（跳阅读页），别再冒泡成「选中这一节」
-                if (e.target === numEl || (e.target && e.target.closest && e.target.closest('.bible-inline-tooltip-verse-num'))) return;
-                setRowChecked(r, !r.selected);
-            });
-        }
-        if (verses.length > MAX_TOOLTIP_ROWS) {
-            const moreEl = contentEl.createDiv({ cls: 'bible-inline-tooltip-more' });
-            moreEl.setText(`…以下另有 ${verses.length - MAX_TOOLTIP_ROWS} 节未列出（共 ${verses.length} 节）。范围较长，建议点击上方经文出处跳转到圣经阅读视图查看。`);
-        }
+        };
+        // 原引用视图（默认）：保留超长范围的行数与提示
+        const renderNormal = () => {
+            pagerEl.style.display = 'none';
+            renderRows(renderVerses);
+            if (verses.length > MAX_TOOLTIP_ROWS) {
+                const moreEl = contentEl.createDiv({ cls: 'bible-inline-tooltip-more' });
+                moreEl.setText(`…以下另有 ${verses.length - MAX_TOOLTIP_ROWS} 节未列出（共 ${verses.length} 节）。范围较长，建议点击上方经文出处跳转到圣经阅读视图查看。`);
+            }
+        };
+        renderNormal();
 
         // ---- 选中 / 取消：始终记入弹窗自己的候选库；勾选「保留候选」时再同步进候选池 ----
         // 静默原语：只改行状态与候选，不逐行刷新 DOM。手动单行勾选与「本页全选」共用，
@@ -24901,8 +25260,9 @@ class BibleSearchPlugin extends Plugin {
         // ⚠️ 必须先清本页再按视觉顺序重写候选：旧做法直接在已有勾选后面追加，
         //   手动选过的节会排在全选序号之前，勾选顺序与弹窗里看到的顺序对不上；
         //   单击也不会清掉之前选中的对照版，与检索页 / 阅读页的「只选主版本」不一致。
-        const mainRows = rows.filter(r => !r.isCompare);
-        const isAllChecked = () => mainRows.length > 0 && mainRows.every(r => r.selected);
+        // rows 在翻页 / 搜索时会整组重建，所以这里用函数取当前页的主版本行
+        const mainRows = () => rows.filter(r => !r.isCompare);
+        const isAllChecked = () => { const list = mainRows(); return list.length > 0 && list.every(r => r.selected); };
         const updateSelToggleBtn = () => {
             const all = isAllChecked();
             selToggleBtn.setText(all ? '取消' : '全选');
@@ -25093,6 +25453,139 @@ class BibleSearchPlugin extends Plugin {
             ]);
         });
 
+        // ---- 标题行搜索：与侧边栏同一套规则，输入即搜（250ms 防抖）+ 短拼补全 ----
+        // 识别出错时不必关掉弹窗重来：输入正确的出处、短拼或关键词就自动换成搜索结果；
+        // 清空输入（或按 Esc）恢复原引用视图。勾选 / 复制 / 投影 / 保留候选与原文完全一致。
+        const SEARCH_PAGE_SIZE = 50;
+        let searchVerses = null;      // null＝当前显示原引用；数组＝当前显示搜索结果
+        let searchPage = 0;
+        let searchTimer = null;       // 输入防抖
+        const searchPages = () => Math.max(1, Math.ceil((searchVerses ? searchVerses.length : 0) / SEARCH_PAGE_SIZE));
+        const renderSearchPage = () => {
+            if (!searchVerses) return;
+            const pages = searchPages();
+            if (searchPage < 0) searchPage = 0;
+            if (searchPage >= pages) searchPage = pages - 1;
+            const start = searchPage * SEARCH_PAGE_SIZE;
+            renderRows(searchVerses.slice(start, start + SEARCH_PAGE_SIZE), { showBook: true });
+            pagerEl.style.display = 'flex';
+            pagerInfo.setText('第 ' + (searchPage + 1) + '/' + pages + ' 页 · 共 ' + searchVerses.length + ' 节');
+            pagerPrev.disabled = searchPage <= 0;
+            pagerNext.disabled = searchPage + 1 >= pages;
+            refreshOrders();
+            updateSelToggleBtn();
+            // 结果行数变了，弹窗高度也跟着变，重新收进可视区域
+            this.clampTooltipIntoView(shell);
+        };
+        const clearTooltipSearch = () => {
+            if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+            if (!searchVerses) return;
+            searchVerses = null;
+            searchPage = 0;
+            currentJumpMatch = null;
+            refEl.setText(refText);
+            renderNormal();
+            refreshOrders();
+            updateSelToggleBtn();
+            this.clampTooltipIntoView(shell);
+        };
+        const runTooltipSearch = (opts) => {
+            const silent = !!(opts && opts.silent);
+            const q = String(searchInput.value || '').trim();
+            if (!q) { clearTooltipSearch(); return; }
+            if (!primaryKey) {
+                if (!silent) new Notice('经文数据尚未加载完成，请稍后再试');
+                return;
+            }
+            let found = [];
+            try { found = this.searchEngine.search(q, ['verse'], 'all', [], primaryKey) || []; }
+            catch (err) { found = []; }
+            // 检索期间用户又改了输入：丢弃这次结果，等下一次防抖
+            if (String(searchInput.value || '').trim() !== q) return;
+            // 搜索结果可能跨书卷：显示「书卷 章:节」，并按节去重（注解命中只算一次）
+            const seen = new Set();
+            const list = [];
+            for (const r of found) {
+                if (!r || r.isNote || !r.item) continue;
+                const it = r.item;
+                const k = it.bookId + '-' + it.chapter + '-' + it.verse + '-' + (it.part || '');
+                if (seen.has(k)) continue;
+                seen.add(k);
+                list.push({ chapter: it.chapter, verse: it.verse, item: it });
+            }
+            searchVerses = list;
+            searchPage = 0;
+            if (!list.length) {
+                // 输入即搜时不弹通知，直接在弹窗里显示「未找到经文」，避免打字过程被提示刷屏
+                currentJumpMatch = null;
+                refEl.setText('搜索：' + q + '（无结果）');
+                pagerEl.style.display = 'none';
+                renderRows([], { showBook: true });
+                refreshOrders();
+                updateSelToggleBtn();
+                this.clampTooltipIntoView(shell);
+                if (!silent) new Notice('未找到与「' + q + '」匹配的经文');
+                return;
+            }
+            const first = list[0];
+            currentJumpMatch = {
+                bookId: first.item.bookId,
+                bookShortName: first.item.bookShortName,
+                allRefs: [{ chapter: first.chapter, verse: first.verse, verseEnd: null, suffix: null, endChapter: null, endVerse: null }]
+            };
+            refEl.setText('搜索：' + q + '（' + list.length + ' 节）');
+            renderSearchPage();
+        };
+        // 输入即搜：停顿 250ms 就检索；补全选中后用 0 延迟立即检索
+        const scheduleTooltipSearch = (delay) => {
+            if (searchTimer) clearTimeout(searchTimer);
+            const wait = typeof delay === 'number' ? delay : 250;
+            searchTimer = setTimeout(() => {
+                searchTimer = null;
+                runTooltipSearch({ silent: true });
+            }, wait);
+        };
+
+        // 短拼补全：与侧边栏 / 投影共用 getAbbrTokenAtCaret / getBookAbbrSuggestions / isExactAbbrHit，
+        // 浮层挂在弹窗所在的同一层，投影整屏时也不会落到 top layer 之外。环境不完整时降级为无补全。
+        let searchAbbr = null;
+        try {
+            const abbrMount = (shell && shell.parentNode) || (typeof document !== 'undefined' ? document.body : null);
+            searchAbbr = new ProjBookAbbrSuggestion(searchInput, () => scheduleTooltipSearch(0), abbrMount, {
+                footPick: '↑↓ 选择 · Enter 补全 · Esc 取消',
+                footConfirm: '已匹配 · 输入即搜索 · Enter 确认'
+            });
+        } catch (err) { searchAbbr = null; }
+
+        searchInput.addEventListener('keydown', (e) => {
+            // 阻止冒泡：Obsidian / 弹窗的全局快捷键不要跟着吃字符
+            e.stopPropagation();
+            // 补全打开时方向键 / Enter / Tab / Esc 先归它用
+            if (searchAbbr && searchAbbr.handleKey(e)) return;
+            if (e.key === 'Enter') { e.preventDefault(); runTooltipSearch(); }
+            else if (e.key === 'Escape') {
+                e.preventDefault();
+                searchInput.value = '';
+                if (searchAbbr) searchAbbr.close();
+                clearTooltipSearch();
+            }
+        });
+        searchInput.addEventListener('input', (e) => {
+            if (e && e.isComposing) return;
+            if (searchAbbr) searchAbbr.refresh(e);
+            scheduleTooltipSearch();
+        });
+        // 中文输入法组字期间不检索，组字结束后再补一次
+        searchInput.addEventListener('compositionstart', () => {
+            if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+        });
+        searchInput.addEventListener('compositionend', () => {
+            if (searchAbbr) searchAbbr.refresh();
+            scheduleTooltipSearch(0);
+        });
+        pagerPrev.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (searchPage > 0) { searchPage--; renderSearchPage(); } });
+        pagerNext.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (searchPage + 1 < searchPages()) { searchPage++; renderSearchPage(); } });
+
         refreshOrders();
         updateSelToggleBtn();
 
@@ -25112,7 +25605,9 @@ class BibleSearchPlugin extends Plugin {
             sourceEl: (opts && opts.sourceEl) || targetEl,
             projector: projector,
             syncNotes: syncNotesBtn,
-            depth: depth
+            depth: depth,
+            // 本层搜索框的短拼补全：层被销毁时一并清理，避免下拉残留在 body 上
+            abbr: searchAbbr
         };
         shell.appendChild(tooltip);
         if (!host) {
@@ -25152,6 +25647,8 @@ class BibleSearchPlugin extends Plugin {
             if (t.closest('.bible-inline-ref')) return;
             if (t.closest('.bible-note-ref-addr')) return;
             if (t.closest('.bible-tooltip-menu')) return;
+            // 搜索框的短拼补全挂在 body 上（不属于弹窗 DOM），点候选项不能当成「点弹窗外部」
+            if (t.closest('.bible-abbr-suggestion')) return;
         } catch (e) { return; }
         if (!document.querySelector('.bible-inline-tooltip')) return;   // 没有弹窗就不必清理
         this.removeCurrentTooltip();
@@ -25168,7 +25665,12 @@ class BibleSearchPlugin extends Plugin {
         if (!shell || !shell.isConnected) return null;
         const stack = shell._navStack || (shell._navStack = []);
         if (stack.length >= 8) { new Notice('经文弹窗层级太深，请先返回上一层'); return null; }
-        if (stack.length) stack[stack.length - 1].el.style.display = 'none';
+        if (stack.length) {
+            const prevLevel = stack[stack.length - 1];
+            // 隐藏旧层前收起它的短拼下拉，否则下拉会悬在正文上方
+            if (prevLevel && prevLevel.abbr) { try { prevLevel.abbr.close(); } catch (e) { /* 忽略 */ } }
+            if (prevLevel && prevLevel.el) prevLevel.el.style.display = 'none';
+        }
         const lv = this.showVerseTooltip(shell._anchor, match, { host: shell, depth: stack.length, sourceEl: sourceEl || shell._anchor });
         stack.push(lv);
         shell._levels = shell._levels || [];
@@ -25184,7 +25686,10 @@ class BibleSearchPlugin extends Plugin {
         const stack = shell._navStack || [];
         if (stack.length <= 1) return;               // 首层没有上一层，交给「点击弹窗外部」关闭
         const top = stack.pop();
-        if (top && top.el) top.el.remove();
+        if (top && top.el) {
+            try { if (top.abbr) top.abbr.destroy(); } catch (e) { /* 忽略 */ }
+            top.el.remove();
+        }
         if (shell._levels && shell._levels.length) shell._levels.pop();
         const cur = stack[stack.length - 1];
         if (cur && cur.el) cur.el.style.display = 'block';
@@ -25228,6 +25733,8 @@ class BibleSearchPlugin extends Plugin {
             if (e.button !== 0 && e.pointerType === 'mouse') return;
             const t = e.target;
             if (!t || !t.closest) return;
+            // 标题行的搜索框要能正常点选 / 输入，不能当成拖动手柄
+            if (t.closest('.bible-inline-tooltip-search')) return;
             // 拖动手柄 = 从外壳顶边一直到工具条底边的整条顶部区域（含外壳自身的顶部内边距）。
             // 用几何区域判断而不是依赖具体元素，这样标题栏上方那 12px 留白、整条标题行、整条工具条
             // 全部都能拖动，鼠标和触屏一致。是否真的拖动由「位移是否超过阈值」决定，纯点击（不移动）
@@ -25299,6 +25806,10 @@ class BibleSearchPlugin extends Plugin {
         if (!matches.length) return;
         try { shell.empty(); } catch (_) { shell.innerHTML = ''; }
         const srcEls = (shell._navStack || []).map(l => l.sourceEl);   // 保留各层的来源元素（用于再点关闭）
+        // 重建前销毁各层搜索框的短拼下拉，避免浮层残留
+        for (const lv of (shell._navStack || [])) {
+            try { if (lv && lv.abbr) lv.abbr.destroy(); } catch (e) { /* 忽略 */ }
+        }
         shell._navStack = [];
         for (let i = 0; i < matches.length; i++) {
             const lv = this.showVerseTooltip(shell._anchor, matches[i], { host: shell, depth: i, sourceEl: srcEls[i] || shell._anchor });
@@ -25355,6 +25866,13 @@ class BibleSearchPlugin extends Plugin {
     }
 
     removeCurrentTooltip() {
+        // 先清理各层搜索框的短拼下拉（挂在 body 上，不会随弹窗 DOM 一起移除）
+        try {
+            const host = document.querySelector('.bible-inline-tooltip-host');
+            for (const lv of ((host && host._navStack) || [])) {
+                if (lv && lv.abbr) { try { lv.abbr.destroy(); } catch (e) { /* 忽略 */ } }
+            }
+        } catch (e) { /* 忽略 */ }
         document.querySelectorAll('.bible-inline-tooltip').forEach(el => el.remove());
         this.currentTooltipProjector = null;
         this._syncNotesToolbar = null;

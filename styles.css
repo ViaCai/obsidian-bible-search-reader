@@ -3678,6 +3678,7 @@ body .bible-projection-fullscreen textarea::placeholder {
 .bible-reader-verse-text sup.bible-note-mark,
 .bible-result-text sup.bible-note-mark,
 .bible-inline-tooltip-verse-text sup.bible-note-mark,
+.bible-qi-text sup.bible-note-mark,
 .bible-note-ref-text sup.bible-note-mark {
     display: inline-block;
     min-width: 1em;
@@ -3696,6 +3697,7 @@ body .bible-projection-fullscreen textarea::placeholder {
 .bible-reader-verse-text sup.bible-note-mark-note,
 .bible-result-text sup.bible-note-mark-note,
 .bible-inline-tooltip-verse-text sup.bible-note-mark-note,
+.bible-qi-text sup.bible-note-mark-note,
 .bible-note-ref-text sup.bible-note-mark-note {
     color: var(--text-accent);
     background-color: var(--background-modifier-hover);
@@ -3703,6 +3705,7 @@ body .bible-projection-fullscreen textarea::placeholder {
 .bible-reader-verse-text sup.bible-note-mark-ref,
 .bible-result-text sup.bible-note-mark-ref,
 .bible-inline-tooltip-verse-text sup.bible-note-mark-ref,
+.bible-qi-text sup.bible-note-mark-ref,
 .bible-note-ref-text sup.bible-note-mark-ref {
     color: var(--text-muted);
     background-color: var(--background-modifier-hover);
@@ -3710,6 +3713,7 @@ body .bible-projection-fullscreen textarea::placeholder {
 .bible-reader-verse-text sup.bible-note-mark:hover,
 .bible-result-text sup.bible-note-mark:hover,
 .bible-inline-tooltip-verse-text sup.bible-note-mark:hover,
+.bible-qi-text sup.bible-note-mark:hover,
 .bible-note-ref-text sup.bible-note-mark:hover {
     background-color: var(--background-modifier-active-hover);
 }
@@ -3721,6 +3725,7 @@ body .bible-projection-fullscreen textarea::placeholder {
 /* 展开面板 */
 .bible-result-card .bible-note-panel,
 .bible-reader-verse-card .bible-note-panel,
+.bible-quick-insert .bible-note-panel,
 .bible-inline-tooltip .bible-note-panel {
     /* 面板展开在它所注解的那一节经文下方：上间距收紧、下间距放宽，
        视觉上就明显归属于上一节，与下一节自然分开 */
@@ -7878,12 +7883,20 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-qi-count { margin-left: auto; opacity: .6; font-size: 12px; }
 .bible-qi-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .bible-qi-list {
+    position: relative;   /* 作为行 offsetTop 的基准，便于把焦点的这一节滚到中部 */
     max-height: 52vh; overflow-y: auto; overflow-x: hidden; padding: 4px;
     border: 1px solid var(--background-modifier-border); border-radius: 6px;
 }
 .bible-qi-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; line-height: 1.5; }
 .bible-qi-row:hover { background: var(--background-modifier-hover); }
 .bible-qi-row.is-selected { background: var(--background-modifier-selected); }
+/* 从出处跳进上下文后，高亮所点的那一节（与选中样式可叠加，用竖线 + 描边区分） */
+.bible-qi-row.is-context-focus {
+    background: var(--background-modifier-hover);
+    box-shadow: inset 3px 0 0 var(--interactive-accent);
+    outline: 1px solid var(--interactive-accent);
+    outline-offset: -1px;
+}
 .bible-qi-row input[type="checkbox"] { margin-top: 4px; flex: 0 0 auto; }
 .bible-qi-ref { flex: 0 0 76px; font-weight: 600; color: var(--text-accent); font-size: 12px; padding-top: 1px; }
 .bible-qi-text {
@@ -7902,5 +7915,46 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-qi-btn:hover { background: var(--background-modifier-hover); }
 .bible-qi-btn:disabled { opacity: .4; cursor: default; }
 .bible-qi-insert { background: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
+/* 快速插入：出处可点开上下文；返回按钮只在跳转后出现 */
+.bible-qi-ref { cursor: pointer; }
+.bible-qi-ref:hover { text-decoration: underline; }
+.bible-qi-back { flex: 0 0 auto; align-self: center; }
+.bible-qi-note-panel { font-size: 12px; }
+
+/* ===== 经文弹窗标题行的搜索框与结果翻页 ===== */
+/* 放在「出处」与「保留候选」之间：flex 撑满中间空白，窄屏也不挤掉保留候选 */
+.bible-inline-tooltip-search {
+    flex: 1 1 110px;
+    min-width: 70px;
+    margin: 0 2px;
+    padding: 2px 6px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-normal);
+    background: var(--background-modifier-form-field, var(--background-secondary));
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    cursor: text;
+    user-select: text;
+    -webkit-user-select: text;
+    touch-action: auto;
+}
+.bible-inline-tooltip-search::placeholder { color: var(--text-faint); }
+.bible-inline-tooltip-search:focus { outline: none; border-color: var(--bible-accent); }
+.bible-inline-tooltip-pager {
+    display: none;          /* 只在搜索结果时改为 flex */
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--background-modifier-border);
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.bible-inline-tooltip-pager .bible-inline-tooltip-btn {
+    padding: 1px 8px;
+    font-size: 11px;
+}
+.bible-inline-tooltip-pager-info { white-space: nowrap; }
 
 /* （注：内容由AI生成） */
