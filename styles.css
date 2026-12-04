@@ -7920,6 +7920,10 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-qi-ref:hover { text-decoration: underline; }
 .bible-qi-back { flex: 0 0 auto; align-self: center; }
 .bible-qi-note-panel { font-size: 12px; }
+/* 注解 / 串珠也可勾选：勾选框与文字首行对齐，不参与正文折行 */
+.bible-qi-note-panel .bible-note-item > input[type="checkbox"] { margin: 3px 0 0 0; flex: 0 0 auto; }
+/* 被勾选的注解 / 串珠条目加一层底色，和经文行的选中观感一致 */
+.bible-qi-note-panel .bible-note-item.is-note-selected { background: var(--background-modifier-selected); border-radius: 4px; }
 
 /* ===== 经文弹窗标题行的搜索框与结果翻页 ===== */
 /* 放在「出处」与「保留候选」之间：flex 撑满中间空白，窄屏也不挤掉保留候选 */

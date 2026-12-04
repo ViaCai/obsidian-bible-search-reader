@@ -1617,6 +1617,18 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.3.8': `## [6.3.8] - 2026-12-04
+
+### 新增
+- **快速插入弹窗可勾选注解 / 串珠**：展开的注解和串珠左侧有勾选框，可与经文一起复制、插入；底部计数分开显示已选节数与注 / 串条数。
+- **整卷书一章一页**：在快速插入弹窗输入整卷短拼（如「yfss」「csj」）时按章分页，页码标出当前章；笔记里点击整卷书名（如「希伯来书」）时，出处弹窗展开全卷，同样一章一页。
+
+### 改进
+- **带注解 / 串珠的输出格式**：注解为「注1 正文」，串珠为「串b 出处」后接每节「民14:18 正文」，各块之间空一行，仍不含 ¹ ᵃ 上标。
+
+### 小提示
+- 整卷书指拼音短拼或笔记中单独出现的书名（如「希伯来书」）；「希伯来书1:1」这类具体出处仍按单节显示。
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本。`,
     '6.3.7': `## [6.3.7] - 2026-12-04
 
 ### 修复
@@ -3566,7 +3578,7 @@ function quickInsertInNonProse(lines, line) {
 
 // 快速插入弹窗：50 条/页，勾选后整段替换笔记里的 ；；查询；； 标记。
 class BibleQuickInsertModal extends Modal {
-    constructor(app, plugin, query, results, editor, range, onDone) {
+    constructor(app, plugin, query, results, editor, range, onDone, opts) {
         super(app);
         this.plugin = plugin;
         this.query = query;
@@ -3574,6 +3586,9 @@ class BibleQuickInsertModal extends Modal {
         this.editor = editor;
         this.range = range;
         this.onDone = typeof onDone === 'function' ? onDone : null;
+        // 整卷书查询：搜索结果按「一章一页」翻页（上下文视图仍是 50 节一页）
+        this.chapterPaged = !!(opts && opts.chapterPaged);
+        this._chapterRanges = null;
         this.page = 0;
         this.pageSize = 50;
         // 勾选以「经文身份」为键跨视图保存：翻页、跳到某一节上下文再返回，勾选都不会丢
@@ -3591,7 +3606,10 @@ class BibleQuickInsertModal extends Modal {
 
     itemKey(it) {
         if (!it) return '';
-        return [it.type || 'verse', it.bookId, it.chapter, it.verse, it.part || ''].join('-');
+        const base = [it.type || 'verse', it.bookId, it.chapter, it.verse, it.part || ''].join('-');
+        // 同一节上的多条注解 / 串珠要各自成键，否则勾选会互相覆盖
+        if (it.type === 'note') return base + '-' + (it.kind || '') + '-' + (it.label || '');
+        return base;
     }
 
     cacheItem(it) {
@@ -3610,7 +3628,9 @@ class BibleQuickInsertModal extends Modal {
     }
 
     pickedItems() {
-        return this.selKeys.map(k => this.itemCache.get(k)).filter(it => it && it.type === 'verse');
+        return this.selKeys
+            .map(k => this.itemCache.get(k))
+            .filter(it => it && (it.type === 'verse' || it.type === 'note'));
     }
 
     onOpen() {
@@ -3645,7 +3665,8 @@ class BibleQuickInsertModal extends Modal {
             .addEventListener('click', () => this.insert());
         this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.render({ restoreScroll: 0 }); } });
         this.nextBtn.addEventListener('click', () => {
-            if ((this.page + 1) * this.pageSize < this.currentList().length) { this.page++; this.render({ restoreScroll: 0 }); }
+            const pages = this.pageWindow(this.currentList()).pages;
+            if (this.page + 1 < pages) { this.page++; this.render({ restoreScroll: 0 }); }
         });
         this.render();
         // 「注解 / 串珠」打开时补载数据，加载完重画一次，上标与面板即可用
@@ -3667,6 +3688,49 @@ class BibleQuickInsertModal extends Modal {
         return this.results.map(r => (r && r.item) ? r.item : r).filter(Boolean);
     }
 
+    // 整卷书结果按「书卷 + 章」切段，供一章一页翻页（顺序沿用结果本身的书卷章次序）
+    chapterRanges() {
+        if (!this._chapterRanges) {
+            const ranges = [];
+            let cur = null;
+            const list = this.results.map(r => (r && r.item) ? r.item : r).filter(Boolean);
+            for (let i = 0; i < list.length; i++) {
+                const it = list[i] || {};
+                const key = (it.bookId == null ? '' : it.bookId) + ':' + (it.chapter == null ? 0 : it.chapter);
+                if (!cur || cur.key !== key) {
+                    cur = { key, start: i, end: i + 1, bookId: it.bookId, chapter: it.chapter, bookShortName: it.bookShortName };
+                    ranges.push(cur);
+                } else {
+                    cur.end = i + 1;
+                }
+            }
+            this._chapterRanges = ranges;
+        }
+        return this._chapterRanges;
+    }
+
+    // 当前视图的分页窗口：整卷查询的搜索结果一章一页，其余（含上下文视图）50 条一页
+    pageWindow(list) {
+        if (this.chapterPaged && this.view.kind === 'results') {
+            const ranges = this.chapterRanges();
+            return { pages: Math.max(1, ranges.length), ranges };
+        }
+        const pages = Math.max(1, Math.ceil(list.length / this.pageSize));
+        return { pages, ranges: null };
+    }
+
+    // 某条结果落在第几页（整卷查询按章分段，其余按 50 条）
+    pageIndexOf(idx) {
+        if (this.chapterPaged && this.view.kind === 'results') {
+            const ranges = this.chapterRanges();
+            for (let i = 0; i < ranges.length; i++) {
+                if (idx >= ranges[i].start && idx < ranges[i].end) return i;
+            }
+            return 0;
+        }
+        return Math.floor(idx / this.pageSize);
+    }
+
     render(opts) {
         const opt = opts || {};
         const list = this.currentList();
@@ -3676,11 +3740,19 @@ class BibleQuickInsertModal extends Modal {
         this._openPanel = null;
         this.listEl.empty();
         const total = list.length;
-        const pages = Math.max(1, Math.ceil(total / this.pageSize));
+        const pages = this.pageWindow(list).pages;
         if (this.page < 0) this.page = 0;
         if (this.page >= pages) this.page = pages - 1;
-        const start = this.page * this.pageSize;
-        const end = Math.min(start + this.pageSize, total);
+        const win = this.pageWindow(list);
+        let start, end, chapterRange = null;
+        if (win.ranges) {
+            chapterRange = win.ranges[this.page] || { start: 0, end: 0 };
+            start = chapterRange.start;
+            end = chapterRange.end;
+        } else {
+            start = this.page * this.pageSize;
+            end = Math.min(start + this.pageSize, total);
+        }
         let focusRow = null;
         for (let i = start; i < end; i++) {
             const rowEl = this.renderRow(list[i]);
@@ -3699,7 +3771,11 @@ class BibleQuickInsertModal extends Modal {
             ? (this.view.bookShortName || '') + this.view.chapter + ' 章上下文'
             : this.query);
         this.countEl.setText('共 ' + total + ' 节');
-        this.pageInfo.setText('第 ' + (this.page + 1) + '/' + pages + ' 页');
+        // 整卷查询时在页码后标出当前章，翻页时一眼知道翻到哪一章
+        const chapterTag = (chapterRange && chapterRange.chapter)
+            ? '（' + (chapterRange.bookShortName || '') + chapterRange.chapter + '章）'
+            : '';
+        this.pageInfo.setText('第 ' + (this.page + 1) + '/' + pages + ' 页' + chapterTag);
         this.prevBtn.disabled = this.page <= 0;
         this.nextBtn.disabled = this.page + 1 >= pages;
         this.updateSelInfo();
@@ -3763,7 +3839,7 @@ class BibleQuickInsertModal extends Modal {
         this._openPanel = panel;
     }
 
-    // 只读的注解 / 串珠面板：不参与勾选（勾选只针对经文，复制也不含注 / 串上标）
+    // 注解 / 串珠面板：每条都可单独勾选，跟着经文一起复制 / 插入（投影仍只用经文）
     fillNotePanel(panel, it, kind, label) {
         panel.empty();
         const nd = this.plugin.getVerseNotes(it.bookId, it.chapter, it.verse, it.part);
@@ -3772,19 +3848,36 @@ class BibleQuickInsertModal extends Modal {
         const refs = kind === 'n' ? [] : (nd.r || []).filter(r => r[0] === label);
         for (const n of notes) {
             const row = panel.createDiv({ cls: 'bible-note-item' });
+            this.attachNoteCheck(row, {
+                type: 'note', kind: 'n', label: n[0],
+                bookId: it.bookId, bookShortName: it.bookShortName,
+                chapter: it.chapter, verse: it.verse, part: it.part || '',
+                content: n[1]
+            });
             const body = row.createDiv({ cls: 'bible-note-content' });
             body.createEl('span', { cls: 'bible-note-label bible-note-label-note', text: '注' + n[0] });
             appendNoteBody(body, n[1], null, null);
         }
         for (const r of refs) {
             const row = panel.createDiv({ cls: 'bible-note-item bible-note-item-ref' });
+            const verses = this.plugin.getChainReferencedVerses(r);
+            this.attachNoteCheck(row, {
+                type: 'note', kind: 'r', label: r[0],
+                bookId: it.bookId, bookShortName: it.bookShortName,
+                chapter: it.chapter, verse: it.verse, part: it.part || '',
+                content: r[1],
+                verses: verses.map(tv => ({
+                    bookShortName: tv.bookShortName, chapter: tv.chapter, verse: tv.verse,
+                    part: tv.part || '', content: tv.content || ''
+                }))
+            });
             // .bible-note-item 是 flex 行：标题与各节经文必须先包一层 .bible-note-content，
             // 否则它们会并排成一根根窄列（与阅读页 / 投影 / 经文弹窗的结构保持一致）
             const content = row.createDiv({ cls: 'bible-note-content' });
             const head = content.createDiv({ cls: 'bible-note-ref-head' });
             head.createEl('span', { cls: 'bible-note-label bible-note-label-ref', text: '串' + r[0] });
             head.createEl('span', { cls: 'bible-note-refs', text: r[1] });
-            for (const tv of this.plugin.getChainReferencedVerses(r)) {
+            for (const tv of verses) {
                 const vr = content.createDiv({ cls: 'bible-note-ref-verse' });
                 const addr = vr.createEl('span', { cls: 'bible-note-ref-addr', text: tv.bookShortName + tv.chapter + ':' + tv.verse + (tv.part || '') });
                 addr.title = '点击查看该节上下文（可用「返回」回到原处）';
@@ -3797,6 +3890,23 @@ class BibleQuickInsertModal extends Modal {
             }
         }
         if (!notes.length && !refs.length) panel.createDiv({ cls: 'bible-note-empty', text: '（无注解 / 串珠）' });
+    }
+
+    // 注解 / 串珠条目的勾选框：与经文共用 selKeys，跟随复制 / 插入
+    attachNoteCheck(row, noteItem) {
+        const cb = row.createEl('input', { attr: { type: 'checkbox' } });
+        cb.addClass('bible-qi-note-check');
+        cb.checked = this.isSelected(noteItem);
+        row.toggleClass('is-note-selected', cb.checked);
+        cb.title = noteItem.kind === 'r' ? '选中这条串珠，随经文一起复制 / 插入' : '选中这条注解，随经文一起复制 / 插入';
+        cb.addEventListener('click', (e) => e.stopPropagation());
+        cb.addEventListener('change', () => {
+            this.toggleItem(noteItem);
+            cb.checked = this.isSelected(noteItem);
+            row.toggleClass('is-note-selected', cb.checked);
+            this.updateSelInfo();
+        });
+        return cb;
     }
 
     openContext(it) {
@@ -3912,7 +4022,7 @@ class BibleQuickInsertModal extends Modal {
             return;
         }
         this.view.focusKey = this.itemKey(this.currentList()[idx]);
-        const hitPage = Math.floor(idx / this.pageSize);
+        const hitPage = this.pageIndexOf(idx);
         if (hitPage === prev.page) {
             // 该节就在原来那一页：回到原来的滚动位置，高亮行若被滚出视野才再居中
             this.render({ restoreScroll: prev.scrollTop, revealFocus: true });
@@ -3923,8 +4033,10 @@ class BibleQuickInsertModal extends Modal {
     }
 
     updateSelInfo() {
-        const n = this.selKeys.length;
-        this.selInfo.setText('已选 ' + n + ' 节');
+        const picked = this.pickedItems();
+        const verseCount = picked.filter(it => it.type === 'verse').length;
+        const noteCount = picked.length - verseCount;
+        this.selInfo.setText('已选 ' + verseCount + ' 节' + (noteCount ? ' · ' + noteCount + ' 注/串' : ''));
         const list = this.currentList();
         const all = list.length > 0 && list.every(it => this.isSelected(it));
         this.selectAllBtn.setText(all ? '取消' : '全选');
@@ -3952,17 +4064,19 @@ class BibleQuickInsertModal extends Modal {
 
     copyPicked() {
         const picked = this.pickedForOutput();
-        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
-        // 复制只用 item.content（正文），不含注解 / 串珠上标
+        if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
         const text = this.plugin.formatQuickInsertText(picked);
+        const notes = picked.filter(p => p.item.type === 'note').length;
         this.plugin.copyToClipboard(text)
-            .then(() => new Notice('已复制 ' + picked.length + ' 节经文'))
+            .then(() => new Notice('已复制 ' + (picked.length - notes) + ' 节经文' + (notes ? '、' + notes + ' 条注解 / 串珠' : '')))
             .catch(() => new Notice('复制失败'));
     }
 
     projectPicked(anchorEl) {
-        const picked = this.pickedForOutput();
-        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        const all = this.pickedForOutput();
+        if (!all.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
+        const picked = all.filter(p => p.item && p.item.type === 'verse');
+        if (!picked.length) { new Notice('注解 / 串珠不能投影，请再选上经文'); return; }
         this.plugin.showPopupMenu(anchorEl || this.contentEl, [
             { label: '逐节投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'focus') },
             { label: '并列投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'parallel') },
@@ -3994,7 +4108,7 @@ class BibleQuickInsertModal extends Modal {
 
     insert() {
         const picked = this.pickedForOutput();
-        if (!picked.length) { new Notice('请先选择至少一节经文'); return; }
+        if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
         const text = this.plugin.formatQuickInsertText(picked);
         const range = this.resolveQuickInsertRange();
         try {
@@ -22646,6 +22760,11 @@ class BibleSearchPlugin extends Plugin {
         this.ensureVerseIndex();
         const hasRefs = !!(parsed.refs && parsed.refs.length);
         const hasKeywords = !!(parsed.keywords && parsed.keywords.length);
+        // 整卷书（弗 / csj）按「一章一页」翻页：整卷几百节按 50 条一页会把一章拆到两页，
+        // 也不是按章阅读的直觉；其余查询仍按 50 条一页
+        const chapterPaged = !hasKeywords && hasRefs &&
+            parsed.refs.some(r => r && r.wholeBook) &&
+            !(parsed.noteRefs && parsed.noteRefs.length);
         if (hasRefs && !hasKeywords && !(parsed.noteRefs && parsed.noteRefs.length)) {
             // 显式引用：展开到每一节；默认不勾选，由用户自己挑要插入的节
             const seen = new Set();
@@ -22673,6 +22792,8 @@ class BibleSearchPlugin extends Plugin {
             const found = this.searchEngine.search(query, ['verse'], 'all', [], primaryKey);
             for (const r of found) { r.selected = false; results.push(r); }
         }
+        // 结果数组上挂标记：整卷查询在弹窗里一章一页
+        results.chapterPaged = chapterPaged;
         return results;
     }
 
@@ -22693,14 +22814,30 @@ class BibleSearchPlugin extends Plugin {
         return out;
     }
 
-    // 沿用现有复制格式的经文正文：书卷章:节 + 正文，多条用空行分隔。
-    formatQuickInsertText(results) {        const lines = [];
+    // 插入 / 复制格式：经文「书卷章:节 正文」；注解「注1 正文」；串珠「串b 出处」+ 各节「出处 正文」。
+    // 每条之间空一行；注解 / 串珠正文不含上标字符。
+    formatQuickInsertText(results) {
+        const blocks = [];
         for (const r of results) {
             const it = r && r.item;
-            if (!it || it.type !== 'verse') continue;
-            lines.push(it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') + ' ' + it.content);
+            if (!it) continue;
+            if (it.type === 'verse') {
+                blocks.push(it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') + ' ' + it.content);
+                continue;
+            }
+            if (it.type === 'note') {
+                if (it.kind === 'r') {
+                    const lines = ['串' + it.label + (it.content ? ' ' + it.content : '')];
+                    for (const v of (it.verses || [])) {
+                        lines.push(v.bookShortName + v.chapter + ':' + v.verse + (v.part || '') + ' ' + (v.content || ''));
+                    }
+                    blocks.push(lines.join('\n'));
+                } else {
+                    blocks.push('注' + it.label + ' ' + (it.content || ''));
+                }
+            }
         }
-        return lines.join('\n\n');
+        return blocks.join('\n\n');
     }
 
     // 编辑器变更：闭合标记 → 弹结果窗；未闭合的短拼 → 弹书卷补全候选。
@@ -22938,7 +23075,8 @@ class BibleSearchPlugin extends Plugin {
             };
             this._quickInsertModal = new BibleQuickInsertModal(
                 this.app, this, marker.query, results, editor, range,
-                () => { this._quickInsertOpen = false; this._quickInsertModal = null; }
+                () => { this._quickInsertOpen = false; this._quickInsertModal = null; },
+                { chapterPaged: !!results.chapterPaged }
             );
             this._quickInsertModal.open();
         } catch (e) {
@@ -23182,8 +23320,10 @@ class BibleSearchPlugin extends Plugin {
                     pushMatch(cluster);
                     idx = cluster.end;
                 } else {
-                    // 单独的整卷书名（如「在创世记这卷书中」「创世记描绘他们」）也是经文出处：
-                    // 认到第 1 章作为点击目标，同时把书卷写进上下文，后面的裸章/节才能继承。
+                    // 单独的整卷书名（如「在创世记这卷书中」「希伯来书中的负担」）也是经文出处：
+                    // 这是「整卷」引用，弹窗里要列出全卷、一章一页（只按第 1 章展开会漏掉后面所有章）。
+                    // allRefs 仍记第 1 章：它是上下文时间线的锚点（后面的裸章 / 节从这里继承），
+                    // 若写成「1～末章」会把后续弱引用带到最后章；整卷展开只由 wholeBook 标记驱动。
                     // 只认 fullName（创世记/罗马书），不认单字简称，避免「大约三1」这类普通词被误认；
                     // 后面若紧跟数字/章/节/冒号，说明本应有具体章节却没解析出来，留给其它阶段处理。
                     const onlyBook = BOOK_MAP[name];
@@ -23193,6 +23333,7 @@ class BibleSearchPlugin extends Plugin {
                         pushMatch({
                             text: name, start: idx, end: idx + name.length,
                             bookId: onlyBook.id, bookName: onlyBook.fullName, bookShortName: onlyBook.shortName,
+                            wholeBook: true,
                             allRefs: [{ chapter: 1, verse: null, verseEnd: null, suffix: null, endChapter: null, endVerse: null }]
                         });
                         idx += name.length;
@@ -24862,6 +25003,27 @@ class BibleSearchPlugin extends Plugin {
             }
         }
 
+        // 整卷书名（笔记里单独出现的「希伯来书」「创世记」）：match.allRefs 只记了第 1 章
+        // ——那是上下文时间线的锚点，不能改成全书范围（否则后面的裸章 / 节会继承到末章）。
+        // 这里按 wholeBook 标记把全卷每一章都展开，下面再一章一页显示。
+        const wholeBookChapters = [];
+        if (match.wholeBook) {
+            verses.length = 0;
+            const wbBook = BOOK_ID_MAP[match.bookId];
+            const maxCh = wbBook ? wbBook.maxChapters : 1;
+            for (let ch = 1; ch <= maxCh; ch++) {
+                const total = this.getChapterVerseCount(match.bookId, ch);
+                let got = 0;
+                for (let v = 1; v <= total; v++) {
+                    for (const item of (this.verseIndex.get(match.bookId + '-' + ch + '-' + v) || [])) {
+                        verses.push({ chapter: ch, verse: v, item: item });
+                        got++;
+                    }
+                }
+                if (got) wholeBookChapters.push(ch);
+            }
+        }
+
         // 顶部经文出处（双击跳转到圣经阅读视图）
         let refText = match.bookShortName;
         const first = refs[0];
@@ -24872,6 +25034,10 @@ class BibleSearchPlugin extends Plugin {
         if (first.endChapter && first.endVerse) refText += `～${first.endChapter}:${first.endVerse}`;
         else if (first.endChapter) refText += `～${first.endChapter}`;   // 到某章整章：“创一～二”
         if (refs.length > 1) refText += ` 等${refs.length}处`;
+        // 整卷：标题写「来（全卷 13 章）」而不是「来1」——后者会让人以为这里只有第 1 章
+        if (match.wholeBook && wholeBookChapters.length) {
+            refText = match.bookShortName + '（全卷 ' + wholeBookChapters.length + ' 章）';
+        }
 
         // 标题行：经文出处（点击跳阅读页）+ 保留候选 + 候选计数 + 清空
         const headerRow = tooltip.createDiv({ cls: 'bible-inline-tooltip-header' });
@@ -25022,6 +25188,24 @@ class BibleSearchPlugin extends Plugin {
         // 这里限制渲染行数，余下的给出提示，需要通读时可双击标题直接跳到阅读视图。
         const MAX_TOOLTIP_ROWS = 400;
         const renderVerses = verses.length > MAX_TOOLTIP_ROWS ? verses.slice(0, MAX_TOOLTIP_ROWS) : verses;
+        // 整卷：一章一页的分页窗口（按 verses 里真实有数据的章切段，空章不占页）
+        const chapterPages = [];
+        if (wholeBookChapters.length && verses.length) {
+            let from = 0;
+            for (let i = 1; i <= verses.length; i++) {
+                if (i === verses.length || verses[i].chapter !== verses[i - 1].chapter) {
+                    chapterPages.push({ chapter: verses[i - 1].chapter, start: from, end: i });
+                    from = i;
+                }
+            }
+        }
+        let normalPage = 0;           // 整卷视图当前章（第几页，从 0 开始）
+        if (chapterPages.length) {
+            const want = parseInt((opts && opts.page) || 0, 10) || 0;
+            normalPage = Math.min(Math.max(0, want), chapterPages.length - 1);
+        }
+        // 只有一章的整卷（犹大书 / 腓利门书 …）不必出现只有一页的翻页条
+        if (chapterPages.length <= 1) chapterPages.length = 0;
         // 注解 / 串珠面板：每一节经文都自带一个隐藏的面板容器，紧跟在该节经文之后，
         // 这样点哪一节的 ¹ / ᵃ 上标，注解就展开在那一节下方（而不是统一堆到弹窗末尾）。
         // 同时只允许展开一个：点开新的一处会先收起旧的，避免多处同时展开堆叠
@@ -25166,8 +25350,20 @@ class BibleSearchPlugin extends Plugin {
                 });
             }
         };
-        // 原引用视图（默认）：保留超长范围的行数与提示
+        // 原引用视图（默认）：整卷＝一章一页；其余（单节 / 章范围等）保留超长范围的行数与提示
         const renderNormal = () => {
+            if (chapterPages.length) {
+                if (normalPage < 0) normalPage = 0;
+                if (normalPage >= chapterPages.length) normalPage = chapterPages.length - 1;
+                const pg = chapterPages[normalPage];
+                pagerEl.style.display = 'flex';
+                pagerInfo.setText('第 ' + (normalPage + 1) + '/' + chapterPages.length + ' 页（' +
+                    (match.bookShortName || '') + pg.chapter + '章）· 共 ' + verses.length + ' 节');
+                pagerPrev.disabled = normalPage <= 0;
+                pagerNext.disabled = normalPage + 1 >= chapterPages.length;
+                renderRows(verses.slice(pg.start, pg.end));
+                return;
+            }
             pagerEl.style.display = 'none';
             renderRows(renderVerses);
             if (verses.length > MAX_TOOLTIP_ROWS) {
@@ -25595,8 +25791,28 @@ class BibleSearchPlugin extends Plugin {
             if (searchAbbr) searchAbbr.refresh();
             scheduleTooltipSearch(0);
         });
-        pagerPrev.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (searchPage > 0) { searchPage--; renderSearchPage(); } });
-        pagerNext.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (searchPage + 1 < searchPages()) { searchPage++; renderSearchPage(); } });
+        // 翻页条同时服务两种视图：搜索结果（50 节 / 页）与整卷（一章 / 页）
+        let levelRef = null;          // 本层对象（下面才创建）：翻页时把当前章记进去，重建时才能回到同一章
+        const flipPage = (delta) => {
+            if (searchVerses) {
+                const next = searchPage + delta;
+                if (next < 0 || next >= searchPages()) return;
+                searchPage = next;
+                renderSearchPage();
+                return;
+            }
+            if (!chapterPages.length) return;
+            const next = normalPage + delta;
+            if (next < 0 || next >= chapterPages.length) return;
+            normalPage = next;
+            if (levelRef) levelRef.page = normalPage;
+            renderNormal();
+            refreshOrders();
+            updateSelToggleBtn();
+            this.clampTooltipIntoView(shell);
+        };
+        pagerPrev.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); flipPage(-1); });
+        pagerNext.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); flipPage(1); });
 
         refreshOrders();
         updateSelToggleBtn();
@@ -25618,9 +25834,12 @@ class BibleSearchPlugin extends Plugin {
             projector: projector,
             syncNotes: syncNotesBtn,
             depth: depth,
+            // 整卷视图当前停在第几章（页）：切换注解等导致重建时据此回到原来那一章
+            page: normalPage,
             // 本层搜索框的短拼补全：层被销毁时一并清理，避免下拉残留在 body 上
             abbr: searchAbbr
         };
+        levelRef = level;
         shell.appendChild(tooltip);
         if (!host) {
             // 首层：定位外壳（之后切换层不再移动弹窗，避免内容跳动）
@@ -25818,13 +26037,15 @@ class BibleSearchPlugin extends Plugin {
         if (!matches.length) return;
         try { shell.empty(); } catch (_) { shell.innerHTML = ''; }
         const srcEls = (shell._navStack || []).map(l => l.sourceEl);   // 保留各层的来源元素（用于再点关闭）
+        // 整卷视图停在某一章时（比如第 8 章），重建后要回到同一章，不能退回第 1 章
+        const pages = (shell._navStack || []).map(l => (l && l.page != null) ? l.page : 0);
         // 重建前销毁各层搜索框的短拼下拉，避免浮层残留
         for (const lv of (shell._navStack || [])) {
             try { if (lv && lv.abbr) lv.abbr.destroy(); } catch (e) { /* 忽略 */ }
         }
         shell._navStack = [];
         for (let i = 0; i < matches.length; i++) {
-            const lv = this.showVerseTooltip(shell._anchor, matches[i], { host: shell, depth: i, sourceEl: srcEls[i] || shell._anchor });
+            const lv = this.showVerseTooltip(shell._anchor, matches[i], { host: shell, depth: i, sourceEl: srcEls[i] || shell._anchor, page: pages[i] || 0 });
             (shell._navStack = shell._navStack || []).push(lv);
             if (i < matches.length - 1) lv.el.style.display = 'none';
         }
