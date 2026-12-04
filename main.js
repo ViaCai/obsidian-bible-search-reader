@@ -1617,6 +1617,15 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.3.7': `## [6.3.7] - 2026-12-04
+
+### 修复
+- **快速插入弹窗的串珠排版**：在「；；…；；」弹窗里点开串珠，标题与各节经文不再被挤成并排的窄列，恢复为标题占一行、每节经文各占一行（出处在前、正文在后），与阅读页、投影、经文弹窗里的串珠显示一致。
+
+### 小提示
+- 本次只修串珠排版，操作方式与 6.3.6 相同。
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本。
+`,
     '6.3.6': `## [6.3.6] - 2026-12-04
 
 ### 新增
@@ -3769,11 +3778,14 @@ class BibleQuickInsertModal extends Modal {
         }
         for (const r of refs) {
             const row = panel.createDiv({ cls: 'bible-note-item bible-note-item-ref' });
-            const head = row.createDiv({ cls: 'bible-note-ref-head' });
+            // .bible-note-item 是 flex 行：标题与各节经文必须先包一层 .bible-note-content，
+            // 否则它们会并排成一根根窄列（与阅读页 / 投影 / 经文弹窗的结构保持一致）
+            const content = row.createDiv({ cls: 'bible-note-content' });
+            const head = content.createDiv({ cls: 'bible-note-ref-head' });
             head.createEl('span', { cls: 'bible-note-label bible-note-label-ref', text: '串' + r[0] });
             head.createEl('span', { cls: 'bible-note-refs', text: r[1] });
             for (const tv of this.plugin.getChainReferencedVerses(r)) {
-                const vr = row.createDiv({ cls: 'bible-note-ref-verse' });
+                const vr = content.createDiv({ cls: 'bible-note-ref-verse' });
                 const addr = vr.createEl('span', { cls: 'bible-note-ref-addr', text: tv.bookShortName + tv.chapter + ':' + tv.verse + (tv.part || '') });
                 addr.title = '点击查看该节上下文（可用「返回」回到原处）';
                 addr.addEventListener('click', (e) => {
