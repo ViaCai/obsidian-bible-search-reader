@@ -1,19 +1,19 @@
 {
   "schema": 1,
-  "generated": "2026-10-26T01:40:00+08:00",
+  "generated": "2026-12-06T20:10:00+08:00",
   "files": [
     {
       "file": "bible-crv-notes.json",
       "key": "CRV-NOTES",
       "name": "恢复本注解·串珠",
-      "dataVersion": "2026.10.21.1",
-      "size": 6670797,
-      "sha256": "7b24b7622b50b37ca387ad85d2b9a8df0e872e2649272c41ac32348f692678bc",
+      "dataVersion": "2026.12.06.1",
+      "size": 6864848,
+      "sha256": "edbc5c990621e489c76cb0772ebd1286419d9f46da1d223a97a0efbe434e4882",
       "url": "https://raw.githubusercontent.com/ViaCai/obsidian-bible-search-reader/main/data/bible-crv-notes.json",
       "changes": [
-        "15792 条注解、26215 条串珠，按「节 + 上/下」重新对齐新的恢复本经文数据",
-        "上标定位改为与经文正文同源（逐字一致），位置精确",
-        "检索页结果与经文弹窗同样显示 ¹ ᵃ 上标，点击展开"
+        "按最新版恢复本注解数据更新：注解正文、串珠引用与上标定位全面刷新",
+        "注解 15798 条、串珠 26251 条，覆盖全 66 卷 1189 章",
+        "正文用字与标点按新版校正，交叉引用可点击跳转"
       ]
     },
     {
