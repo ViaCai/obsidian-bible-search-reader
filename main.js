@@ -1617,6 +1617,20 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.0': `## [6.4.0] - 2026-12-09
+
+### 新增
+- **三旧一新自动播放至当天**：播放器药丸里新增「至当天」开关（开启时文字转强调色并加一圈描边），设置页「三旧一新（每日读经进度）」小节里也有同名开关，两边是同一份设置、默认关闭。开启后，播完这一天的 MP3 会自动切换到下一天继续播，一直到「今天」这一天播完才停。
+- **缺音频的日子自动跳过**：中间某天没有对应的 \`MMDD.mp3\` 时直接跳到下一天，不会卡在半路；后面一天都没有音频时提示一次「自动播放已停在某天」。
+
+### 改进
+- **不会抢方向盘**：播放中自己翻日期、关掉标签页或关掉开关，自动续播立刻让位，不会把页码强行拉回去；当前就在今天时播完即停，不会跨到明天。
+- **续播被系统拦下有明确提示**：自动接上音频被系统拦下时提示「点一下播放键继续」，不会无声停住。
+
+### 小提示
+- 「至当天」开关状态会被记住，下次打开插件仍是上次的选择。
+- 从过去的日子按播放，就会一路放到今天；只想听某一天时把开关关掉即可。
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本。`,
     '6.3.9': `## [6.3.9] - 2026-12-06
 
 ### 改进
@@ -3295,6 +3309,20 @@ class BibleSettingTab extends PluginSettingTab {
                     plugin.settings.dailyFontSize = dailyFontSizeOf({ dailyFontSize: value });
                     await plugin.saveSettings();
                     plugin.refreshDailyFontViews();
+                }));
+
+        // 自动播放至当天：与三旧一新页播放器上的「至当天」开关是同一份设置
+        new Setting(containerEl)
+            .setName('自动播放至当天')
+            .setDesc('开启后，播放某一天的三旧一新 MP3 时，播完自动切换到下一天继续播；' +
+                '中间缺音频的日子自动跳过，一直放到「今天」那一天播完就停（不会跨到明天）。' +
+                '页顶播放器里的「至当天」开关调的是同一份设置。')
+            .addToggle(toggle => toggle
+                .setValue(dailyAutoToTodayOf(plugin.settings))
+                .onChange(async (value) => {
+                    plugin.settings.dailyAutoToToday = !!value;
+                    await plugin.saveSettings();
+                    plugin.refreshDailyAutoViews();
                 }));
 
         new Setting(containerEl)
@@ -16948,6 +16976,12 @@ function dailyCompareBoxOn(settings) {
     return !(settings && settings.dailyCompareBox === false);
 }
 
+// 自动播放至当天：默认关。勾上后，播完这一天就接着播下一天，
+// 一直放到「今天」那一天播完为止（默认关，免得一按播放就自动跑一整年）。
+function dailyAutoToTodayOf(settings) {
+    return !!(settings && settings.dailyAutoToToday);
+}
+
 // 中文数字 → 阿拉伯数字。进度文档里两种写法混用，必须都认：
 //   二十三 → 23（有「十」按位计）、二一 → 21（没有「十」就是逐位写）、一○二 → 102（○ 当 0）
 function dailyCnToNumber(raw) {
@@ -17224,6 +17258,10 @@ class BibleDailyView extends ItemView {
         this.playBtn = null;
         this.timeEl = null;
         this.progressEl = null;
+        // 自动播放至当天：药丸里的小开关 + 防重入标记（ended 接续时用）
+        this.autoBtn = null;
+        this._autoBusy = false;
+        this._closed = false;
         this.sectionEls = {};
         this._audio = null;
         this._audioPath = null;
@@ -17265,6 +17303,8 @@ class BibleDailyView extends ItemView {
 
     destroy() {
         this.closePopover();
+        // 关掉标签页后不许自动链继续翻日子（audio 已拆，再播会另建一个挂不上的元素）
+        this._closed = true;
         const audio = this._audio;
         this._audio = null;
         this._audioPath = null;
@@ -17337,6 +17377,14 @@ class BibleDailyView extends ItemView {
         });
         this.progressEl.addEventListener('input', () => this.seekFromSlider());
         this.timeEl = this.playerEl.createEl('span', { cls: 'bible-daily-time', text: '0:00 / --:--' });
+        // 自动播放至当天：勾上后播完这一天自动接下一天，直到今天播完才停。
+        // 用「可见的小开关」而不是藏进浮层，是因为这决定了按播放之后会不会连着放下去。
+        this.autoBtn = this.playerEl.createEl('button', {
+            cls: 'bible-daily-btn bible-daily-auto',
+            attr: { type: 'button', 'aria-label': '自动播放至当天' },
+            text: '至当天'
+        });
+        this.autoBtn.addEventListener('click', () => this.setAutoToToday(!this.autoToTodayOn()));
         // 播放速度：药丸最右端一个小按钮，点开浮层选档位（与「字」浮层同一套开关手感）
         this.rateBtn = this.playerEl.createEl('button', {
             cls: 'bible-daily-btn bible-daily-rate',
@@ -17346,6 +17394,7 @@ class BibleDailyView extends ItemView {
         this.rateBtn.addEventListener('click', () => this.toggleRatePopover(this.rateBtn));
 
         this.updatePlayButton();
+        this.updateAutoBtn();
         this.syncProgress();
         this.applyRate();
     }
@@ -17949,6 +17998,37 @@ class BibleDailyView extends ItemView {
         });
     }
 
+    // ========== 自动播放至当天（写回设置，下次打开沿用） ==========
+    autoToTodayOn() {
+        return dailyAutoToTodayOf(this.plugin && this.plugin.settings);
+    }
+
+    isTodayView() {
+        return this.viewDate.getTime() === dailyStartOfDay(new Date()).getTime();
+    }
+
+    setAutoToToday(on) {
+        const v = !!on;
+        if (this.plugin && this.plugin.settings) {
+            this.plugin.settings.dailyAutoToToday = v;
+            try { void this.plugin.saveSettings(); } catch (e) { /* 忽略：存不下也不影响本次会话 */ }
+        }
+        this.updateAutoBtn();
+    }
+
+    updateAutoBtn() {
+        if (!this.autoBtn) return;
+        const on = this.autoToTodayOn();
+        const today = this.isTodayView();
+        this.autoBtn.toggleClass('is-active', on);
+        try { this.autoBtn.setAttribute('aria-pressed', on ? 'true' : 'false'); } catch (e) { /* 忽略 */ }
+        this.autoBtn.title = on
+            ? (today
+                ? '自动播放至当天：已开启。当前就是今天，播完即停'
+                : '自动播放至当天：已开启。播完这一天会自动接下一天，直到今天播完才停')
+            : '自动播放至当天：点击开启。开启后播完这一天会自动接下一天，直到今天播完才停';
+    }
+
     // ========== 播放（当天的 MMDD.mp3） ==========
     ensureAudio() {
         if (this._audio) return this._audio;
@@ -17962,7 +18042,7 @@ class BibleDailyView extends ItemView {
         audio.addEventListener('durationchange', () => this.syncProgress());
         audio.addEventListener('play', () => this.updatePlayButton());
         audio.addEventListener('pause', () => this.updatePlayButton());
-        audio.addEventListener('ended', () => { this.updatePlayButton(); this.syncProgress(); });
+        audio.addEventListener('ended', () => { void this.handleEnded(); });
         this._audio = audio;
         try { if (this.contentEl && this.contentEl.appendChild) this.contentEl.appendChild(audio); }
         catch (e) { /* 挂不上也能播：src 设好即可 */ }
@@ -17972,6 +18052,31 @@ class BibleDailyView extends ItemView {
     audioFile() {
         if (!this.plugin || typeof this.plugin.findDailyAudioFile !== 'function') return null;
         return this.plugin.findDailyAudioFile(this.viewDate);
+    }
+
+    // 把某一天的 MP3 真正放起来（换源 + 语速 + play）。
+    // auto=true 表示这是「自动播放至当天」的接续，提示语换成不吓人的说法。
+    async startFile(file, auto) {
+        if (!file) return false;
+        const audio = this.ensureAudio();
+        if (!audio) { new Notice('当前环境不支持音频播放'); return false; }
+        const src = this.plugin.dailyAudioSrc(file);
+        if (!src) { new Notice('无法取得音频文件路径'); return false; }
+        if (this._audioPath !== file.path) {
+            this._audioPath = file.path;
+            audio.src = src;
+            try { audio.load(); } catch (e) { /* 忽略 */ }
+        }
+        // load() 之后个别浏览器会把 playbackRate 复位，每次播放前统一再设一次
+        this.applyRate();
+        try { await audio.play(); }
+        catch (e) {
+            new Notice(auto
+                ? '自动续播被系统拦下了，请点一下播放键继续（' + dailyMp3Name(this.viewDate) + '）'
+                : '播放失败：' + ((e && e.message) || '未知错误'));
+            return false;
+        }
+        return true;
     }
 
     async togglePlay() {
@@ -17986,22 +18091,58 @@ class BibleDailyView extends ItemView {
         }
         const audio = this.ensureAudio();
         if (!audio) { new Notice('当前环境不支持音频播放'); return; }
-        const src = this.plugin.dailyAudioSrc(file);
-        if (!src) { new Notice('无法取得音频文件路径'); return; }
-        if (this._audioPath !== file.path) {
-            this._audioPath = file.path;
-            audio.src = src;
-            try { audio.load(); } catch (e) { /* 忽略 */ }
-        }
-        // load() 之后个别浏览器会把 playbackRate 复位，每次播放前统一再设一次
-        this.applyRate();
         if (audio.paused) {
-            try { await audio.play(); }
-            catch (e) { new Notice('播放失败：' + ((e && e.message) || '未知错误')); }
+            await this.startFile(file, false);
         } else {
             audio.pause();
         }
         this.updatePlayButton();
+    }
+
+    // 一天播完：开了「自动播放至当天」就接着播下一天，直到今天播完为止
+    async handleEnded() {
+        this.updatePlayButton();
+        this.syncProgress();
+        if (this._closed || !this.autoToTodayOn()) return;
+        await this.autoAdvance();
+    }
+
+    // 往后翻日子并接着播：中间缺 MP3 的天直接跳过，今天播完就停（不跨到明天）
+    async autoAdvance() {
+        if (this._closed || this._autoBusy) return false;
+        const today = dailyStartOfDay(new Date());
+        let next = dailyAddDays(this.viewDate, 1);
+        // 当前已经是今天（或更晚）：播完就停，不再往后翻
+        if (next.getTime() > today.getTime()) return false;
+        this._autoBusy = true;
+        let started = false;
+        let interrupted = false;
+        let foundFile = false;
+        try {
+            let guard = 0;
+            while (next.getTime() <= today.getTime() && guard++ < 400) {
+                if (this._closed) break;
+                // 这段里用户可能自己翻了日期：不抢方向盘，停在用户选的那天
+                if (dailyAddDays(this.viewDate, 1).getTime() !== next.getTime()) { interrupted = true; break; }
+                this.setDate(next);
+                const file = this.audioFile();
+                if (file) {
+                    foundFile = true;
+                    started = await this.startFile(file, true);
+                    break;
+                }
+                // 这一天没有 MP3：直接跳到下一天，不卡在半路
+                next = dailyAddDays(next, 1);
+            }
+        } catch (e) {
+            console.error('[Bible] 自动播放至当天失败:', e);
+        } finally {
+            this._autoBusy = false;
+        }
+        if (!started && !interrupted && !foundFile && !this._closed) {
+            new Notice('自动播放已停在 ' + dailyFormatDate(this.viewDate) + '：没有找到可播的下一天 MP3');
+        }
+        return started;
     }
 
     updatePlayButton() {
@@ -19613,6 +19754,8 @@ class BibleSearchPlugin extends Plugin {
             dailyMp3Folder: '',
             // 三旧一新播放语速（播放器上的「1×」按钮可现场调，调完写回这里）
             dailyAudioRate: AUDIO_RATE_DEFAULT,
+            // 自动播放至当天：勾上后播完一天自动接下一天，直到今天播完才停
+            dailyAutoToToday: false,
             // 圣经音频（整章 MP3）：目录留空 = 全库；播放模式默认列表顺序
             bibleMp3Folder: '',
             bibleAudioMode: 'list',
@@ -20940,6 +21083,18 @@ class BibleSearchPlugin extends Plugin {
             const view = leaf && leaf.view;
             if (!view || typeof view.applyFontSize !== 'function') continue;
             try { view.applyFontSize(); } catch (e) { /* 忽略 */ }
+        }
+    }
+
+    // 设置页改了「自动播放至当天」：开着的三旧一新页立刻换开关状态（不动正在播的音频）
+    refreshDailyAutoViews() {
+        let leaves = [];
+        try { leaves = this.app.workspace.getLeavesOfType(BIBLE_DAILY_VIEW_TYPE) || []; }
+        catch (e) { leaves = []; }
+        for (const leaf of leaves) {
+            const view = leaf && leaf.view;
+            if (!view || typeof view.updateAutoBtn !== 'function') continue;
+            try { view.updateAutoBtn(); } catch (e) { /* 忽略 */ }
         }
     }
 

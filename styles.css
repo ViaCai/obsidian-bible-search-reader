@@ -6143,6 +6143,27 @@ body.theme-light .bible-daily-view {
     color: var(--bible-accent);
     background: var(--background-modifier-hover);
 }
+/* 自动播放至当天：药丸里的小开关，开启时文字转强调色 + 内描边，一眼看出按播放会连着放 */
+.bible-daily-player .bible-daily-auto {
+    flex: 0 0 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+}
+.bible-daily-player .bible-daily-auto:hover {
+    color: var(--bible-accent);
+    background: var(--background-modifier-hover);
+}
+.bible-daily-player .bible-daily-auto.is-active {
+    color: var(--bible-accent);
+    background: var(--background-modifier-hover);
+    box-shadow: inset 0 0 0 1px var(--bible-accent);
+}
 /* 进度条：4px 细轨 + 圆滑块，已播部分用强调色填充（--daily-progress 由 JS 写入） */
 .bible-daily-progress {
     flex: 1 1 auto;
