@@ -3583,7 +3583,8 @@ body .bible-projection-fullscreen textarea::placeholder {
     white-space: nowrap;
 }
 
-.bible-tooltip-menu-item:hover {
+.bible-tooltip-menu-item:hover,
+.bible-tooltip-menu-item.is-active {
     background: var(--background-modifier-hover);
 }
 
@@ -7915,8 +7916,8 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-qi-query { color: var(--text-accent); font-family: var(--font-monospace); font-size: 13px; }
 .bible-qi-count { margin-left: auto; opacity: .6; font-size: 12px; }
 .bible-qi-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-/* ← → 在「全选 / 复制 / 投影 / 取消 / 插入」之间走：焦点环画明显些，
-   暗色主题下也一眼看出停在哪；「插入」保留自己的强调色底 */
+/* Tab 在「全选 / 投影 / 取消 / 确认」之间走：焦点环画明显些，
+   暗色主题下也一眼看出停在哪；「确认」保留自己的强调色底 */
 .bible-quick-insert .bible-qi-btn:focus {
     outline: 2px solid var(--interactive-accent);
     outline-offset: 1px;

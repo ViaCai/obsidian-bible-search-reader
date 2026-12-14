@@ -3704,6 +3704,65 @@ function quickInsertInNonProse(lines, line) {
     return fences % 2 === 1;
 }
 
+// 经文出处里的章号写法（与读经进度 / 恢复本引用一致）：
+// 1–19 用「十」读（一…十、十一…十九）；20–99 整十写「X十」，其余逐位写（47 → 四七、52 → 五二）；
+// 100 以上逐位写，0 记作「〇」（119 → 一一九、102 → 一〇二）。
+function quickInsertCnChapter(n) {
+    const num = Math.floor(Number(n) || 0);
+    if (num <= 0) return '';
+    const dig = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    if (num < 10) return dig[num];
+    if (num === 10) return '十';
+    if (num < 20) return '十' + dig[num - 10];
+    if (num < 100) {
+        const tens = Math.floor(num / 10), ones = num % 10;
+        return ones === 0 ? (dig[tens] + '十') : (dig[tens] + dig[ones]);
+    }
+    return String(num).split('').map(ch => (ch === '0' ? '〇' : dig[Number(ch)])).join('');
+}
+
+// 「插入出处」文本：按勾选顺序分组（同一书卷同一章为一组，组内节号升序），
+// 同组连续节合并为「太一1～5」，同组不连续用顿号「、」（创四七7、10），不同章 / 不同卷用逗号「，」。
+// 注解 / 串珠条目不出现在出处里。
+function formatQuickInsertReferenceText(results) {
+    const groups = [];
+    const map = new Map();
+    for (const r of (results || [])) {
+        const it = r && r.item;
+        if (!it || it.type !== 'verse') continue;
+        if (it.bookId == null || it.chapter == null || it.verse == null) continue;
+        const key = String(it.bookId) + ':' + String(it.chapter);
+        let g = map.get(key);
+        if (!g) {
+            let bn = it.bookShortName || '';
+            if (!bn && typeof BIBLE_BOOKS !== 'undefined') {
+                const b = BIBLE_BOOKS.find(x => x && x.id === it.bookId);
+                if (b) bn = b.shortName || '';
+            }
+            g = { bookShortName: bn, chapter: Number(it.chapter), verses: [] };
+            map.set(key, g);
+            groups.push(g);
+        }
+        const v = Number(it.verse);
+        if (isFinite(v) && g.verses.indexOf(v) === -1) g.verses.push(v);
+    }
+    const chunks = [];
+    for (const g of groups) {
+        if (!g.verses.length) continue;
+        g.verses.sort((a, b) => a - b);
+        const parts = [];
+        let i = 0;
+        while (i < g.verses.length) {
+            let j = i;
+            while (j + 1 < g.verses.length && g.verses[j + 1] === g.verses[j] + 1) j++;
+            parts.push(i === j ? String(g.verses[i]) : (g.verses[i] + '～' + g.verses[j]));
+            i = j + 1;
+        }
+        chunks.push(g.bookShortName + quickInsertCnChapter(g.chapter) + parts.join('、'));
+    }
+    return chunks.join('，');
+}
+
 // 快速插入弹窗：50 条/页，勾选后整段替换笔记里的 ；；查询；； 标记。
 class BibleQuickInsertModal extends Modal {
     constructor(app, plugin, query, results, editor, range, onDone, opts) {
@@ -3734,6 +3793,13 @@ class BibleQuickInsertModal extends Modal {
         this.itemCache = new Map();
         this.navStack = [];
         this.view = { kind: 'results' };
+        // 投影 / 确认按钮的选项菜单状态（挂 body 的 fixed 浮层，键盘可操作）
+        this._menuEl = null;
+        this._menuItems = [];
+        this._menuIndex = 0;
+        this._menuKind = '';
+        this._menuAnchor = null;
+        this._menuDocClick = null;
         // 沿用调用方传入的初始勾选（正常路径全部为 false，由用户自己挑）
         for (const r of this.results) {
             if (!r || !r.item) continue;
@@ -3855,17 +3921,14 @@ class BibleQuickInsertModal extends Modal {
         }
         this.queryEl = head.createSpan({ cls: 'bible-qi-query', text: this.query });
         this.countEl = head.createSpan({ cls: 'bible-qi-count', text: '共 ' + this.results.length + ' 节' });
-        // 工具条：全选 / 取消、复制、投影（与经文弹窗一致的操作入口）
+        // 工具条：全选 / 取消、投影（与经文弹窗一致的操作入口；复制按钮已移除）
         const tools = contentEl.createDiv({ cls: 'bible-qi-tools' });
         this.selectAllBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '全选', attr: { type: 'button' } });
-        this.selectAllBtn.title = '全选本页 / 取消全选（打开弹窗时焦点就在这，空格即可；← → 在五个按钮间切换）';
+        this.selectAllBtn.title = '全选本页 / 取消全选（打开弹窗时焦点就在这，空格即可；Tab 在四个按钮间切换）';
         this.selectAllBtn.addEventListener('click', () => this.toggleAll());
-        this.copyBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '复制', attr: { type: 'button' } });
-        this.copyBtn.title = '复制已选经文（焦点在这里时按空格等于点它）';
-        this.copyBtn.addEventListener('click', () => this.copyPicked());
         this.projectBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '投影', attr: { type: 'button' } });
-        this.projectBtn.title = '投影已选经文（焦点在这里时按空格等于点它）';
-        this.projectBtn.addEventListener('click', (e) => this.projectPicked(e.currentTarget || e.target));
+        this.projectBtn.title = '投影已选经文（焦点在这里时按空格打开投影方式）';
+        this.projectBtn.addEventListener('click', () => this.projectPicked(this.projectBtn));
         this.listEl = contentEl.createDiv({ cls: 'bible-qi-list' });
         // 记下「上一次焦点所在的经文行」：从工具按钮按 ↑↓ 时，先回到那一节再上下走
         try {
@@ -3888,13 +3951,11 @@ class BibleQuickInsertModal extends Modal {
         this.selInfo = foot.createSpan({ cls: 'bible-qi-sel' });
         this.cancelBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '取消', attr: { type: 'button' } });
         this.cancelBtn.addEventListener('click', () => this.close());
-        this.insertBtn = foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '插入', attr: { type: 'button', title: '插入到笔记里（回车 / 确定键也行）' } });
-        this.insertBtn.addEventListener('click', () => this.insert());
-        this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.render({ restoreScroll: 0 }); } });
-        this.nextBtn.addEventListener('click', () => {
-            const pages = this.pageWindow(this.currentList()).pages;
-            if (this.page + 1 < pages) { this.page++; this.render({ restoreScroll: 0 }); }
-        });
+        this.insertBtn = foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '确认', attr: { type: 'button', title: '确认（空格打开：插入经文 / 插入出处；回车直接插入经文，Ctrl/⌘+回车直接插入出处）' } });
+        this.confirmBtn = this.insertBtn;
+        this.insertBtn.addEventListener('click', () => this.openConfirmMenu());
+        this.prevBtn.addEventListener('click', () => this.flipPage(-1));
+        this.nextBtn.addEventListener('click', () => this.flipPage(1));
         this.render();
         // 「注解 / 串珠」打开时补载数据，加载完重画一次，上标与面板即可用
         if (this.plugin.settings && this.plugin.settings.showNotes && !this.plugin.notesData) {
@@ -3903,8 +3964,8 @@ class BibleQuickInsertModal extends Modal {
             }).catch(() => { /* 数据缺失时只显示纯文本 */ });
         }
         // 焦点放在第一个按钮「全选」上：打开就能按空格全选（用户要的快捷操作）；
-        // 之后 ↓ 进列表逐节勾选，← → 在「全选 / 复制 / 投影 / 取消 / 插入」间切换，
-        // PageUp / PageDown 翻页，回车 / 确定键始终是「插入」。
+        // 之后 ↓ 进列表逐节勾选，Tab 在「全选 / 投影 / 取消 / 确认」间切换，
+        // ← → 上一页 / 下一页，回车插入经文，Ctrl/⌘+回车插入出处。
         this.focusDefault();
         try {
             const surface = this.contentEl;
@@ -4408,14 +4469,136 @@ class BibleQuickInsertModal extends Modal {
         return this.pickedItems().map(it => ({ item: it, selected: true }));
     }
 
-    copyPicked() {
-        const picked = this.pickedForOutput();
-        if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
-        const text = this.plugin.formatQuickInsertText(picked);
-        const notes = picked.filter(p => p.item.type === 'note').length;
-        this.plugin.copyToClipboard(text)
-            .then(() => new Notice('已复制 ' + (picked.length - notes) + ' 节经文' + (notes ? '、' + notes + ' 条注解 / 串珠' : '')))
-            .catch(() => new Notice('复制失败'));
+    // ===== 选项菜单（投影 / 确认）：挂 body 的 fixed 浮层，↑↓ 选择、回车 / 空格确认 =====
+    // 菜单打开时 Tab 仍可切主按钮、← → 仍可翻页（见 handleKeydown）。
+    openQiMenu(kind, anchorEl, items) {
+        this.closeQiMenu(false);
+        const list = Array.isArray(items) ? items.slice() : [];
+        if (!list.length) return null;
+        const d = (this.contentEl && this.contentEl.ownerDocument) ||
+            (this.containerEl && this.containerEl.ownerDocument) || document;
+        const body = (d && d.body) || document.body;
+        if (!body) return null;
+        try { if (anchorEl && typeof anchorEl.focus === 'function') anchorEl.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+        const menu = d.createElement('div');
+        menu.className = 'bible-tooltip-menu bible-qi-menu';
+        menu.setAttribute('role', 'menu');
+        list.forEach((it, idx) => {
+            const row = d.createElement('div');
+            row.className = 'bible-tooltip-menu-item';
+            row.setAttribute('role', 'menuitem');
+            row.textContent = it && it.label != null ? String(it.label) : '';
+            row.addEventListener('mousedown', (ev) => { try { ev.preventDefault(); } catch (e) { /* 忽略 */ } });
+            row.addEventListener('click', (ev) => {
+                try { ev.preventDefault(); ev.stopPropagation(); } catch (e) { /* 忽略 */ }
+                this.chooseQiMenuItem(idx);
+            });
+            menu.appendChild(row);
+        });
+        body.appendChild(menu);
+        this._menuEl = menu;
+        this._menuItems = list;
+        this._menuIndex = 0;
+        this._menuKind = kind || '';
+        this._menuAnchor = anchorEl || null;
+        // 定位：默认在按钮下方，下方放不下就翻到上方；左右不超出视口
+        try {
+            const r = (anchorEl && typeof anchorEl.getBoundingClientRect === 'function')
+                ? anchorEl.getBoundingClientRect()
+                : { left: 100, top: 100, bottom: 130 };
+            const mr = menu.getBoundingClientRect();
+            const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
+            const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+            let left = r.left;
+            let top = r.bottom + 4;
+            if (left + mr.width > vw - 10) left = vw - mr.width - 10;
+            if (left < 10) left = 10;
+            if (top + mr.height > vh - 10) top = r.top - mr.height - 4;
+            if (top < 10) top = 10;
+            menu.style.position = 'fixed';
+            menu.style.left = left + 'px';
+            menu.style.top = top + 'px';
+        } catch (e) { /* 定位失败时保持默认位置，键盘仍可用 */ }
+        this.updateQiMenuHighlight();
+        // 点击菜单与锚点按钮以外的区域关闭（延后一拍挂监听，避免打开它的这次点击立刻关掉）
+        this._menuDocClick = (ev) => {
+            if (!menu.isConnected) return;
+            const t = ev && ev.target;
+            if (t && menu.contains && menu.contains(t)) return;
+            if (t && anchorEl && anchorEl.contains && anchorEl.contains(t)) return;
+            this.closeQiMenu(false);
+        };
+        try {
+            if (d && d.addEventListener) {
+                setTimeout(() => {
+                    if (this._menuEl !== menu || !this._menuDocClick) return;
+                    d.addEventListener('click', this._menuDocClick, true);
+                }, 0);
+            }
+        } catch (e) { /* 忽略 */ }
+        return menu;
+    }
+
+    updateQiMenuHighlight() {
+        const menu = this._menuEl;
+        if (!menu || !menu.children) return;
+        for (let i = 0; i < menu.children.length; i++) {
+            const row = menu.children[i];
+            if (!row || !row.classList) continue;
+            if (i === this._menuIndex) row.classList.add('is-active');
+            else row.classList.remove('is-active');
+        }
+        try {
+            const cur = menu.children[this._menuIndex];
+            if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+        } catch (e) { /* 忽略 */ }
+    }
+
+    moveQiMenu(delta) {
+        const n = this._menuItems ? this._menuItems.length : 0;
+        if (!n) return false;
+        this._menuIndex = ((this._menuIndex + delta) % n + n) % n;
+        this.updateQiMenuHighlight();
+        return true;
+    }
+
+    chooseQiMenuItem(idx) {
+        const it = this._menuItems && this._menuItems[idx];
+        if (!it) return;
+        this.closeQiMenu(false);
+        if (typeof it.action === 'function') it.action();
+    }
+
+    closeQiMenu(restoreFocus) {
+        const menu = this._menuEl;
+        const anchor = this._menuAnchor;
+        const d = (this.contentEl && this.contentEl.ownerDocument) ||
+            (this.containerEl && this.containerEl.ownerDocument) || null;
+        try {
+            if (d && d.removeEventListener && this._menuDocClick) d.removeEventListener('click', this._menuDocClick, true);
+        } catch (e) { /* 忽略 */ }
+        this._menuDocClick = null;
+        try {
+            if (menu) {
+                if (menu.parentNode && menu.parentNode.removeChild) menu.parentNode.removeChild(menu);
+                else if (typeof menu.remove === 'function') menu.remove();
+            }
+        } catch (e) { /* 忽略 */ }
+        this._menuEl = null;
+        this._menuItems = [];
+        this._menuIndex = 0;
+        this._menuKind = '';
+        this._menuAnchor = null;
+        if (restoreFocus && anchor && typeof anchor.focus === 'function') {
+            try { anchor.focus({ preventScroll: true }); } catch (e) { try { anchor.focus(); } catch (e2) { /* 忽略 */ } }
+        }
+    }
+
+    openConfirmMenu() {
+        this.openQiMenu('confirm', this.insertBtn, [
+            { label: '插入经文', action: () => this.insert() },
+            { label: '插入出处', action: () => this.insertReference() }
+        ]);
     }
 
     projectPicked(anchorEl) {
@@ -4423,11 +4606,46 @@ class BibleQuickInsertModal extends Modal {
         if (!all.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
         const picked = all.filter(p => p.item && p.item.type === 'verse');
         if (!picked.length) { new Notice('注解 / 串珠不能投影，请再选上经文'); return; }
-        this.plugin.showPopupMenu(anchorEl || this.contentEl, [
-            { label: '逐节投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'focus') },
-            { label: '并列投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'parallel') },
-            { label: '混合投影', action: () => this.plugin.projectTooltipSelection(null, picked, 'mixed') }
+        this.openQiMenu('project', anchorEl || this.projectBtn, [
+            { label: '逐节投影', action: () => this.projectFromQuickInsert(picked, 'focus') },
+            { label: '并列投影', action: () => this.projectFromQuickInsert(picked, 'parallel') },
+            { label: '混合投影', action: () => this.projectFromQuickInsert(picked, 'mixed') }
         ]);
+    }
+
+    // 从快速插入弹窗直接投影：
+    //   · 标记「；；查询；；」保留不删；投影成功后关闭弹窗；
+    //   · 退出投影时焦点回到编辑器，光标落在标记末尾（与 Hymns 快速插入投影一致）。
+    projectFromQuickInsert(picked, mode) {
+        const range = this.resolveQuickInsertRange() || this.range;
+        const markerEnd = (range && range.to)
+            ? { line: range.to.line, ch: range.to.ch }
+            : ((this.range && this.range.to) ? { line: this.range.to.line, ch: this.range.to.ch } : null);
+        const editor = this.editor;
+        const restoreMarkerFocus = () => {
+            try {
+                let ed = editor;
+                if (!ed || typeof ed.focus !== 'function') {
+                    const ae = this.app && this.app.workspace && this.app.workspace.activeEditor;
+                    if (ae && ae.editor) ed = ae.editor;
+                }
+                if (ed && markerEnd && typeof ed.setCursor === 'function') {
+                    ed.setCursor({ line: markerEnd.line, ch: markerEnd.ch });
+                }
+                if (ed && typeof ed.focus === 'function') ed.focus();
+            } catch (e) { /* 忽略 */ }
+        };
+        const run = async () => {
+            let ok = false;
+            try {
+                ok = await this.plugin.projectTooltipSelection(null, picked, mode, restoreMarkerFocus);
+            } catch (e) {
+                new Notice('投影失败：' + (e && e.message ? e.message : String(e)));
+                ok = false;
+            }
+            if (ok) { try { this.close(); } catch (e) { /* 忽略 */ } }
+        };
+        void run();
     }
 
     // 插入时从当前行重新定位闭合标记，确保整段替换掉「；；查询；；」。
@@ -4453,42 +4671,97 @@ class BibleQuickInsertModal extends Modal {
     }
 
     // 键盘约定：
-    //   回车 / 软键盘「确定」→ 插入（除「取消」上回车按取消处理）
-    //   ← → → 在「全选 / 复制 / 投影 / 取消 / 插入」之间移动焦点（空格执行当前按钮）
+    //   Tab / Shift+Tab → 在「全选 / 投影 / 取消 / 确认」四个按钮间切换焦点（空格执行当前按钮）
+    //   ← → → 上一页 / 下一页，翻页后焦点回到新一页最顶上那条
     //   ↑ ↓ → 在经文行之间移动焦点（空格勾选 / 取消这一节）；
     //           焦点不在行上时，先回到上一次所在的那一节，再以它为基准上下走
-    //   PageUp / PageDown → 上一页 / 下一页（翻完把焦点落到同一位置，继续用空格挑）
+    //   回车 / 软键盘「确定」→ 插入经文（焦点在「取消」上让按钮自己关闭）
+    //   Ctrl / ⌘ + 回车 → 插入出处（按勾选顺序汇总成「创四七7、10，来六1」这类引用）
+    //   选项菜单打开时：↑↓ 选菜单项，回车 / 空格确认，Esc 收起；
+    //                    Tab 仍切换主按钮，← → 仍可翻页
+    //   PageUp / PageDown → 上一页 / 下一页（同样回到本页第一条）
     handleKeydown(e) {
         if (!e || e.isComposing || e.keyCode === 229) return;
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
         const key = e.key;
-        if (key === 'ArrowDown' || key === 'ArrowUp') {
-            if (this.moveRowFocus(key === 'ArrowDown' ? 1 : -1)) {
-                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
-            }
+        const code = e.keyCode;
+        const isEnter = key === 'Enter' || code === 13;
+        const isSpace = key === ' ' || key === 'Spacebar' || code === 32;
+        const isTab = key === 'Tab' || code === 9;
+        const isUp = key === 'ArrowUp' || code === 38;
+        const isDown = key === 'ArrowDown' || code === 40;
+        const isLeft = key === 'ArrowLeft' || code === 37;
+        const isRight = key === 'ArrowRight' || code === 39;
+        const isPgUp = key === 'PageUp' || code === 33;
+        const isPgDown = key === 'PageDown' || code === 34;
+        const mod = !!(e.ctrlKey || e.metaKey);
+        const block = () => { try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ } };
+
+        if (key === 'Escape' || code === 27) {
+            if (this._menuEl) { block(); this.closeQiMenu(true); }
             return;
         }
-        if (key === 'ArrowRight' || key === 'ArrowLeft') {
-            if (this.moveToolFocus(key === 'ArrowRight' ? 1 : -1)) {
-                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
-            }
+        // Ctrl / ⌘ + 回车：直接插入出处（菜单开着也先收起再执行）
+        if (isEnter && mod && !e.altKey) {
+            block();
+            if (this._menuEl) this.closeQiMenu(false);
+            this.insertReference();
             return;
         }
-        if (key === 'PageDown' || key === 'PageUp') {
-            if (this.flipPage(key === 'PageDown' ? 1 : -1)) {
-                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        if (e.altKey) return;
+        // 选项菜单打开时的键盘操作
+        if (this._menuEl) {
+            if (isDown || isUp) {
+                block();
+                this.moveQiMenu(isDown ? 1 : -1);
+                return;
             }
+            if (isEnter || isSpace) {
+                block();
+                this.chooseQiMenuItem(this._menuIndex);
+                return;
+            }
+            if (isTab) {
+                block();
+                const dir = e.shiftKey ? -1 : 1;
+                this.closeQiMenu(false);
+                this.moveToolFocus(dir);
+                return;
+            }
+            if (isLeft || isRight) {
+                block();
+                this.closeQiMenu(false);
+                this.flipPage(isRight ? 1 : -1);
+                return;
+            }
+        }
+        if (isTab) {
+            block();
+            this.moveToolFocus(e.shiftKey ? -1 : 1);
             return;
         }
-        if (key !== 'Enter' && e.keyCode !== 13) return;
-        // 唯一的例外：「取消」按钮（Tab 走到它）上回车 = 关闭，不能反手插入经文。
-        // 其余按钮（全选 / 复制 / 投影 / 翻页 / 插入）即使拿着焦点，回车也按「确定 = 插入」处理。
-        try {
-            const ae = this.activeEl();
-            if (ae && this.cancelBtn && ae === this.cancelBtn) return;
-        } catch (err) { /* 忽略：取不到焦点就按确定处理 */ }
-        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
-        this.insert();
+        if (isDown || isUp) {
+            if (this.moveRowFocus(isDown ? 1 : -1)) block();
+            return;
+        }
+        if (isLeft || isRight) {
+            block();
+            this.flipPage(isRight ? 1 : -1);
+            return;
+        }
+        if (isPgDown || isPgUp) {
+            if (this.flipPage(isPgDown ? 1 : -1)) block();
+            return;
+        }
+        if (isEnter) {
+            // 唯一的例外：「取消」按钮上回车 = 关闭，不能反手插入经文。
+            try {
+                const ae = this.activeEl();
+                if (ae && this.cancelBtn && ae === this.cancelBtn) return;
+            } catch (err) { /* 忽略：取不到焦点就按确定处理 */ }
+            block();
+            this.insert();
+        }
+        // 空格不拦：按钮走原生点击（全选 / 投影 / 取消 / 确认），经文行勾选当前节
     }
 
     // 当前焦点：用弹窗自己所在的 document（Obsidian 的弹出窗口里全局 document 不是同一个）
@@ -4506,9 +4779,9 @@ class BibleQuickInsertModal extends Modal {
         return Array.isArray(this._rowChecks) ? this._rowChecks.filter(cb => cb && cb.isConnected !== false) : [];
     }
 
-    // 左右键走的一排按钮：全选 / 复制 / 投影 / 取消 / 插入（上一页、下一页仍用 Tab / 点击）
+    // Tab 轮换的四个按钮：全选 / 投影 / 取消 / 确认（复制按钮已移除；上一页、下一页用 ← → 或点击）
     navBtns() {
-        return [this.selectAllBtn, this.copyBtn, this.projectBtn, this.cancelBtn, this.insertBtn]
+        return [this.selectAllBtn, this.projectBtn, this.cancelBtn, this.insertBtn]
             .filter(b => b && b.isConnected !== false);
     }
 
@@ -4520,8 +4793,8 @@ class BibleQuickInsertModal extends Modal {
         return true;
     }
 
-    // 左右移动焦点：在「全选 / 复制 / 投影 / 取消 / 插入」之间循环；焦点在别处
-    // （经文行 / 翻页按钮）时按方向落到这一端（→ 全选，← 插入），不用 Tab 绕一圈
+    // Tab / Shift+Tab 移动焦点：在「全选 / 投影 / 取消 / 确认」之间循环；
+    // 焦点在别处（经文行 / 翻页按钮 / 正文）时：Tab 进「全选」，Shift+Tab 进「确认」
     moveToolFocus(dir) {
         const btns = this.navBtns();
         if (!btns.length) return false;
@@ -4579,27 +4852,22 @@ class BibleQuickInsertModal extends Modal {
         return this.focusRowAt(next);
     }
 
-    // 上下翻页：记住当前焦点在第几行（没在行上就用上次所在的那节），
-    // 翻过去落在同一位置（不足则该页最后一行）
+    // 翻页（← → / PageUp PageDown / 上一页下一页按钮）：翻过去后焦点回到本页最顶上那条
     flipPage(dir) {
         const pages = this.pageWindow(this.currentList()).pages;
         const target = this.page + dir;
         if (target < 0 || target >= pages) return false;
-        const checks = this.rowChecks();
-        const at = checks.indexOf(this.activeEl());
-        const keep = at !== -1 ? at : this.lastRowIndex(checks);
         this.page = target;
+        this._lastRowIdx = 0;
         this.render({ restoreScroll: 0 });
         const after = this.rowChecks();
-        if (!after.length) return true;
-        this.focusRowAt(keep < 0 ? 0 : Math.min(keep, after.length - 1));
+        if (!after.length) { this.focusDefault(); return true; }
+        this.focusRowAt(0);
         return true;
     }
 
-    insert() {
-        const picked = this.pickedForOutput();
-        if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
-        const text = this.plugin.formatQuickInsertText(picked);
+    // 把文本写回标记所在位置（插入经文 / 插入出处共用）
+    applyQuickInsertText(text, failLabel) {
         const range = this.resolveQuickInsertRange();
         try {
             this.editor.replaceRange(text, range.from, range.to);
@@ -4610,13 +4878,33 @@ class BibleQuickInsertModal extends Modal {
                 ch: lines.length === 1 ? range.from.ch + text.length : lastLine.length
             });
         } catch (e) {
-            new Notice('插入经文失败：' + (e && e.message ? e.message : String(e)));
-            return;
+            new Notice((failLabel || '插入经文失败') + '：' + (e && e.message ? e.message : String(e)));
+            return false;
         }
         this.close();
+        return true;
+    }
+
+    insert() {
+        const picked = this.pickedForOutput();
+        if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
+        const text = this.plugin.formatQuickInsertText(picked);
+        this.applyQuickInsertText(text, '插入经文失败');
+    }
+
+    // 插入出处：只汇总已勾选的经文，按「创四七7、10，来六1，西一28～29，弗四14」格式
+    insertReference() {
+        const picked = this.pickedForOutput();
+        if (!picked.length) { new Notice('请先选择经文'); return; }
+        const hasVerse = picked.some(p => p.item && p.item.type === 'verse');
+        if (!hasVerse) { new Notice('请先选择经文（注解 / 串珠不生成经文出处）'); return; }
+        const text = this.plugin.formatQuickInsertReference(picked);
+        if (!text) { new Notice('请先选择经文'); return; }
+        this.applyQuickInsertText(text, '插入出处失败');
     }
 
     onClose() {
+        try { this.closeQiMenu(false); } catch (e) { /* 忽略 */ }
         try { if (this._keydown) this.containerEl.removeEventListener('keydown', this._keydown, true); }
         catch (e) { /* 忽略 */ }
         this._keydown = null;
@@ -5779,7 +6067,18 @@ class BibleProjectionOverlay {
         this._noticePreviewEl = null;
         this._noticeLastClickedIndex = -1;
         this._noticePanelSig = '';
+        // 关闭投影后的回调（快速插入弹窗投影时用来把焦点放回「；；查询；；」后面）
+        this.onClosed = null;
         this.buildSlides();
+    }
+
+    // 登记关闭投影后的回调；已有回调时按登记顺序依次调用（后登记的生效更晚）
+    addClosedCallback(cb) {
+        if (typeof cb !== 'function') return;
+        const prev = (typeof this.onClosed === 'function') ? this.onClosed : null;
+        this.onClosed = prev
+            ? () => { try { prev(); } catch (e) { /* 忽略 */ } try { cb(); } catch (e) { /* 忽略 */ } }
+            : cb;
     }
 
     buildSlides() {
@@ -11282,6 +11581,10 @@ class BibleProjectionOverlay {
                 if (v && typeof v.restoreViewFocus === 'function') v.restoreViewFocus();
             }
         } catch (err) { /* 忽略 */ }
+        // 调用方（如快速插入弹窗的投影）指定的退出后焦点落点：放在主视图抢焦点之后
+        const onClosed = this.onClosed;
+        this.onClosed = null;
+        if (typeof onClosed === 'function') { try { onClosed(); } catch (err) { /* 忽略 */ } }
     }
 
     // ===== 投影内打开检索窗口（不关闭投影）=====
@@ -15699,11 +16002,13 @@ class BibleSearchView extends ItemView {
 
     // 投影一组指定的选中项（供经文弹窗等外部入口调用）
     // 允许空列表：没有选中经文时也能打开投影，顶部常驻搜索框可直接输入出处投影内容
-    projectSelections(list, mode) {
+    // onClosed：关闭投影后的回调（快速插入弹窗用来把焦点放回标记后面）
+    projectSelections(list, mode, onClosed) {
         const selected = (list || []).filter(r => r && r.selected).sort((a, b) => (a.order || 0) - (b.order || 0));
         // 若已有投影（例如通过「检索」进入的分屏模式），直接复用并更新内容，避免叠加覆盖层。
         // 空列表时不覆盖已有内容：多半是按 Q/W/E 想切模式，空列表会把正在投影的内容清掉
         if (this.plugin.currentProjection) {
+            if (typeof onClosed === 'function') this.plugin.currentProjection.addClosedCallback(onClosed);
             if (selected.length === 0) this.plugin.currentProjection.setMode(mode);
             else {
                 this.plugin.currentProjection.reloadResults(selected, mode);
@@ -15716,6 +16021,7 @@ class BibleSearchView extends ItemView {
         // 没选内容：本次会话投影过就恢复上次内容；重启后第一次打开仍是空白页
         if (selected.length === 0) { this.plugin.openProjectionWithLast(mode, true); return; }
         const overlay = new BibleProjectionOverlay(this.app, this.plugin, selected, mode, true);
+        if (typeof onClosed === 'function') overlay.addClosedCallback(onClosed);
         overlay.open();
         void this.plugin.noteProjection(
             this.plugin.deriveProjectionQuery(selected, !!overlay.chapterPaged),
@@ -20110,6 +20416,7 @@ class BibleSearchPlugin extends Plugin {
             //    keydown / beforeinput / focusin / fullscreenchange 捕获监听。
             try {
                 for (const p of Array.from(LIVE_BIBLE_PROJECTIONS)) {
+                    try { p.onClosed = null; } catch (e) { /* 忽略 */ }
                     try { p.close(); } catch (e) { /* 忽略 */ }
                 }
                 LIVE_BIBLE_PROJECTIONS.clear();
@@ -23608,6 +23915,12 @@ class BibleSearchPlugin extends Plugin {
         return blocks.join('\n\n');
     }
 
+    // 插入出处格式：按勾选顺序汇总，同书卷同章为一组；连续节合并「～」，
+    // 同章不连续用「、」，不同章 / 不同卷用「，」。例：创四七7、10，来六1，西一28～29，弗四14
+    formatQuickInsertReference(results) {
+        return formatQuickInsertReferenceText(results);
+    }
+
     // 焦点是否在笔记编辑器里（弹窗 / 侧边栏输入框 / 其它界面里按键不归快速插入管）
     isNoteEditorFocus(e) {
         try {
@@ -25807,12 +26120,14 @@ class BibleSearchPlugin extends Plugin {
     }
 
     // 经文弹窗的投影：按全局顺序投影，投影前关闭弹窗
-    async projectTooltipSelection(view, list, mode) {
+    // onClosed：关闭投影后的回调（快速插入弹窗用来把焦点放回标记后面）
+    async projectTooltipSelection(view, list, mode, onClosed) {
         let v = view || this.getSearchView();
         if (!v) v = await this.ensureSearchView();
-        if (!v) { new Notice('无法打开圣经检索视图，投影失败'); return; }
+        if (!v) { new Notice('无法打开圣经检索视图，投影失败'); return false; }
         this.removeCurrentTooltip();
-        v.projectSelections(list, mode);
+        v.projectSelections(list, mode, onClosed);
+        return true;
     }
 
     // ==================== 经文弹窗自己的候选项 ====================
