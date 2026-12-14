@@ -1533,20 +1533,56 @@ function notesVerseKey(verse, part) {
 // 注解正文：源数据用空行分段，每段单独成块。
 // 传入 plugin 时，额外把正文里出现的经文出处识别为可点击引用（单击弹窗 / 双击跳转）；
 // ctx 为该注解所属经文的 { bookId, chapter }，供「只写章節、省略书卷」的承上判断使用。
+// 关键词高亮：把 text 按 keywords 切开追加到容器，命中处包 .bible-keyword。
+// 两种用法都走这一份实现——接得上插件时由 plugin.appendHighlighted 转发，
+// 注解正文这种拿不到插件的场景直接调用（只标关键词，不做经文引用成链）。
+function appendHighlightedText(container, text, keywords) {
+    if (!keywords || !keywords.length || !text) {
+        container.appendChild(document.createTextNode(text || ''));
+        return;
+    }
+    const matches = [];
+    for (const kw of keywords) {
+        const lower = text.toLowerCase();
+        const kwLower = kw.toLowerCase();
+        let idx = lower.indexOf(kwLower);
+        while (idx !== -1) {
+            matches.push({ start: idx, end: idx + kw.length });
+            idx = lower.indexOf(kwLower, idx + 1);
+        }
+    }
+    matches.sort((a, b) => a.start - b.start);
+    const merged = [];
+    for (const m of matches) {
+        if (!merged.length || m.start >= merged[merged.length - 1].end) merged.push({ start: m.start, end: m.end });
+        else if (m.end > merged[merged.length - 1].end) merged[merged.length - 1].end = m.end;
+    }
+    let lastEnd = 0;
+    for (const seg of merged) {
+        if (seg.start > lastEnd) container.appendChild(document.createTextNode(text.slice(lastEnd, seg.start)));
+        const span = document.createElement('span');
+        span.className = 'bible-keyword';
+        span.textContent = text.slice(seg.start, seg.end);
+        container.appendChild(span);
+        lastEnd = seg.end;
+    }
+    if (lastEnd < text.length) container.appendChild(document.createTextNode(text.slice(lastEnd)));
+}
+
 function appendNoteBody(container, text, plugin, ctx, keywords) {
     const paras = String(text || '').split(/\n+/).map(t => t.trim()).filter(t => t.length > 0);
     const canLink = !!(plugin && typeof plugin.linkifyBibleRefs === 'function');
     if (paras.length <= 1) {
         const span = container.createEl('span', { cls: 'bible-note-text' });
         if (canLink) plugin.linkifyBibleRefs(span, paras[0] || '', ctx, keywords);
-        else span.setText(paras[0] || '');
+        else appendHighlightedText(span, paras[0] || '', keywords);
         return;
     }
     const body = container.createDiv({ cls: 'bible-note-body' });
     for (const p of paras) {
         const el = body.createEl('div', { cls: 'bible-note-para' });
         if (canLink) plugin.linkifyBibleRefs(el, p, ctx, keywords);
-        else el.setText(p);
+        else appendHighlightedText(el, p, keywords);
     }
 }
 
@@ -1617,6 +1653,21 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.1': `## [6.4.1] - 2026-12-15
+
+### 新增
+- **笔记里「；；…；；」插入经文更好用**：打开选择窗后可直接用键盘挑经文——\`↑ / ↓\` 选经文、\`← / →\` 在「全选 / 复制 / 投影 / 取消 / 插入」间移动、\`空格\` 执行、\`回车\`（或软键盘确定键）直接插入、\`PageUp / PageDown\` 翻页；搜到的关键词会高亮，焦点所在的经文行会完整滚进视野。
+- **快速插入可只查注解**：在 \`；；\` 里加前缀——\`注解：\` 或 \`z：\` 只查注解；\`经文+注解：\`、\`经文注解：\` 或 \`jz：\` 一起查经文和注解（如 \`；；注解：新妇；；\`）。注解 / 串珠行会写全出处（如 \`创1:26注2\`），插入后也带出处。
+
+### 修复
+- **「约三29」这类写法搜不到**：现在「约三29」按约翰福音 3:29 查，「约叁13」「犹19」「门5」这类单章书只写节号也能查到；书卷与章号之间加空格（\`约三 29\`）同样可以。
+- **改检索种类后补全「；；」不弹窗**：在标记里改完 \`注解：\` / \`jz：\` 等前缀，收尾分号一补全就会弹出选择窗，不用删掉重打。
+- **弹窗打开后 Esc 关不掉、Ctrl+P 打不开命令面板**：已修复，弹窗与快捷键都恢复正常。
+- **上下键选经文时只露半行**：焦点行现在会完整显示在视野里。
+- **点弹窗边框或切到别的软件再回来，方向键失灵**：现在点一下弹窗边框，方向键与空格马上恢复。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.0': `## [6.4.0] - 2026-12-09
 
 ### 新增
@@ -3563,14 +3614,50 @@ class BibleFolderPickModal extends Modal {
 // 查询正文不含分号与换行，长度上限 120 字；超出不触发，避免误伤正文里的分号。
 // 返回 { query, fromCh, toCh }：fromCh/toCh 是标记在行内的起止字符位置（半开区间）。
 function extractQuickInsertMarker(lineText, cursorCh) {
-    const before = String(lineText == null ? '' : lineText).slice(0, Math.max(0, cursorCh));
+    const full = String(lineText == null ? '' : lineText);
+    const pos = Math.max(0, Math.min(full.length, Number(cursorCh) || 0));
+    const before = full.slice(0, pos);
     const m = before.match(/([；;]{2})([^；;\n]{1,120}?)[；;]{2}\s*$/);
-    if (!m) return null;
-    const query = m[2].trim();
-    if (!query) return null;
-    const markerLen = m[0].replace(/\s*$/, '').length;
-    const fromCh = cursorCh - m[0].length;
-    return { query, fromCh, toCh: fromCh + markerLen };
+    if (m) {
+        const query = m[2].trim();
+        if (!query) return null;
+        const markerLen = m[0].replace(/\s*$/, '').length;
+        const fromCh = (typeof m.index === 'number') ? m.index : (pos - m[0].length);
+        return { query, fromCh, toCh: fromCh + markerLen };
+    }
+    // 光标还停在收尾的「；；」里面或前面（输入法 / 自动配对把最后一个分号补在光标之后，
+    // 或 editor-change 触发瞬间光标位置滞后）：在整行里找落点在光标跟前的完整标记，
+    // 只要光标在收尾两个分号及其前方一格之内，都算这组标记刚闭合。
+    const re = /([；;]{2})([^；;\n]{1,120}?)([；;]{2})/g;
+    let mm;
+    while ((mm = re.exec(full)) !== null) {
+        const start = mm.index, end = start + mm[0].length;
+        if (pos < end - 2 || pos > end) continue;
+        const query = mm[2].trim();
+        if (query) return { query, fromCh: start, toCh: end };
+    }
+    return null;
+}
+
+// 快速插入查询的作用范围前缀（写在「；；」标记内）：
+//   「注解：新妇」 / 「z：新妇」                 → 只检索注解（恢复本注解正文）
+//   「经文+注解：新妇」/「经文注解：」/「jz：」 → 经文与注解一起检索
+// 没有前缀时维持原行为：只检索经文。冒号全角 / 半角都认，「+」可省、全角「＋」也认；
+// jz / z 不分大小写，前缀与冒号之间允许空格。
+// 返回 { scope: 'verse' | 'notes' | 'both', text, prefix }，text 是去掉前缀后的查询正文。
+const QUICK_INSERT_SCOPE_RE = /^(经文\s*[+＋]?\s*注解|注解|[jJ][zZ]|[zZ])\s*[:：]\s*([\s\S]*)$/;
+const QUICK_INSERT_SCOPE_PRE_RE = /^(?:(?:经文\s*[+＋]?\s*)?注解|[jJ][zZ]|[zZ])\s*[:：]\s*/;
+function parseQuickInsertScope(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    const m = QUICK_INSERT_SCOPE_RE.exec(s);
+    if (!m) return { scope: 'verse', text: s, prefix: '' };
+    const tag = m[1];
+    const notesOnly = tag === '注解' || tag === 'z' || tag === 'Z';
+    return {
+        scope: notesOnly ? 'notes' : 'both',
+        text: m[2].trim(),
+        prefix: notesOnly ? '注解' : '经文+注解'
+    };
 }
 
 // 光标是否正落在「；；」标记尚未闭合的那段短拼里（如输入到 ；；csj 或 ；；mtfy1）。
@@ -3585,14 +3672,18 @@ function quickInsertAbbrToken(lineText, cursorCh) {
     if (lastOpen < 0) return null;
     const inner = before.slice(lastOpen);
     if (/[；;]/.test(inner)) return null; // 已经闭合，交给弹窗逻辑
-    const tok = getAbbrTokenAtCaret(inner, inner.length);
+    // 「注解：」「经文+注解：」「经文注解：」「jz：」「z：」前缀不参与短拼：
+    // 跳过前缀再取 token，位置仍按整行偏移算，补全时只替换字母段（前缀保持原样）
+    const pre = QUICK_INSERT_SCOPE_PRE_RE.exec(inner);
+    const base = pre ? pre[0].length : 0;
+    const tok = getAbbrTokenAtCaret(inner.slice(base), inner.length - base);
     if (!tok) return null;
     return {
         line: 0,
         token: tok.token,
         letters: tok.letters,
-        start: lastOpen + tok.start,
-        end: lastOpen + tok.start + tok.letters.length
+        start: lastOpen + base + tok.start,
+        end: lastOpen + base + tok.start + tok.letters.length
     };
 }
 
@@ -3625,6 +3716,16 @@ class BibleQuickInsertModal extends Modal {
         this.onDone = typeof onDone === 'function' ? onDone : null;
         // 整卷书查询：搜索结果按「一章一页」翻页（上下文视图仍是 50 节一页）
         this.chapterPaged = !!(opts && opts.chapterPaged);
+        // 检索范围：'verse' 只经文（默认）/ 'notes' 只注解 / 'both' 经文 + 注解。
+        // 字段名不能用 scope：Obsidian 的 Modal.scope 是键盘作用域（Scope 实例），
+        // 覆盖成字符串后 modal.open() 里 pushScope(this.scope) 会对字符串写 win 属性抛
+        // TypeError，导致弹窗打不开、键盘作用域栈被弄坏（Esc / Ctrl+P 全失效）。
+        this.scopeKind = (opts && opts.scope) || 'verse';
+        // 关键词高亮：沿用搜索框同一份分词结果。调用方没带就自己解析一次，
+        // 保证「只有一个入口忘了传」时也不会静默失去高亮。
+        this.keywords = (opts && Array.isArray(opts.keywords))
+            ? opts.keywords.filter(k => k && String(k).trim())
+            : this.parseKeywords(query);
         this._chapterRanges = null;
         this.page = 0;
         this.pageSize = 50;
@@ -3639,6 +3740,16 @@ class BibleQuickInsertModal extends Modal {
             this.cacheItem(r.item);
             if (r.selected && !this.isSelected(r.item)) this.selKeys.push(this.itemKey(r.item));
         }
+    }
+
+    // 兜底：调用方没给关键词时，用搜索框那套分词自己算一遍
+    parseKeywords(query) {
+        try {
+            const engine = this.plugin && this.plugin.searchEngine;
+            if (!engine || typeof engine.parseQuery !== 'function') return [];
+            const p = engine.parseQuery(query);
+            return (p && p.keywords ? p.keywords : []).filter(k => k && String(k).trim());
+        } catch (e) { return []; }
     }
 
     itemKey(it) {
@@ -3674,32 +3785,111 @@ class BibleQuickInsertModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('bible-quick-insert');
+        // 键盘「确定」（回车 / 软键盘的确定键）= 右下角的「插入」。
+        // 挂在容器捕获阶段：无论焦点在列表、勾选框还是空白处都能收到；
+        // 焦点停在按钮上时不抢（让「取消」「上一页」等按钮自己响应回车）。
+        this._keydown = (e) => this.handleKeydown(e);
+        try {
+            // onOpen 被重复调用时不叠第二个监听
+            if (this.containerEl.removeEventListener) this.containerEl.removeEventListener('keydown', this._keydown, true);
+            if (this.containerEl.addEventListener) this.containerEl.addEventListener('keydown', this._keydown, true);
+        } catch (e) { /* 忽略：没有容器也能点按钮 */ }
+        // 焦点在弹窗之外时（点了弹窗边框 / 遮罩、或从其它软件切回来点了非控件区域），
+        // containerEl 上的 keydown 收不到事件，方向键 / 翻页 / 回车会全部失灵。
+        // 文档级兜底：事件目标不在弹窗内容里就自己接管；点边框 / 遮罩后把焦点还给
+        // 刚才所在的控件（没有就回「全选」），焦点环也一起回来。
+        this._lastFocusEl = null;
+        this._trackFocus = (ev) => {
+            const t = ev && ev.target;
+            if (!t) return;
+            try { if (this.containerEl && this.containerEl.contains && this.containerEl.contains(t)) this._lastFocusEl = t; } catch (e) { /* 忽略 */ }
+        };
+        this._docKeydown = (e) => {
+            if (this.isOpen === false || !e) return;
+            try {
+                const t = e.target;
+                if (t && this.containerEl && this.containerEl.contains && this.containerEl.contains(t)) return;
+                if (t && typeof t.closest === 'function' && t.closest('.modal-container')) return;
+            } catch (err) { /* 忽略，按接管处理 */ }
+            this.handleKeydown(e);
+        };
+        this._docClick = (e) => {
+            if (this.isOpen === false || !e) return;
+            try {
+                const t = e.target;
+                if (t && this.contentEl && this.contentEl.contains && this.contentEl.contains(t)) return;
+                // 只处理点到弹窗自身（边框 / 遮罩）；点到别的弹窗不抢
+                if (t && typeof t.closest === 'function') {
+                    const other = t.closest('.modal-container');
+                    if (other && this.containerEl && !other.contains(this.containerEl)) return;
+                }
+                const last = this._lastFocusEl;
+                const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+                if (last && last.isConnected !== false && last !== d.body && typeof last.focus === 'function') {
+                    try { last.focus({ preventScroll: true }); } catch (e1) { try { last.focus(); } catch (e2) { /* 忽略 */ } }
+                    if (this.activeEl() === last) return;
+                }
+                this.focusDefault();
+            } catch (err) { /* 忽略 */ }
+        };
+        try {
+            const d = (this.containerEl && this.containerEl.ownerDocument) || document;
+            if (this.containerEl && this.containerEl.addEventListener) this.containerEl.addEventListener('focusin', this._trackFocus);
+            if (d && d.addEventListener) {
+                d.addEventListener('keydown', this._docKeydown, true);
+                d.addEventListener('click', this._docClick, true);
+            }
+        } catch (e) { /* 忽略 */ }
         const head = contentEl.createDiv({ cls: 'bible-qi-head' });
         this.backBtn = head.createEl('button', { cls: 'bible-qi-btn bible-qi-back', text: '‹ 返回', attr: { type: 'button' } });
         this.backBtn.title = '回到跳转前的位置';
         this.backBtn.style.display = 'none';
         this.backBtn.addEventListener('click', () => this.goBack());
         head.createSpan({ cls: 'bible-qi-title', text: '快速插入经文' });
+        // 带前缀查询时标出检索范围，一眼知道列表里为什么全是注解 / 为什么混着注
+        if (this.scopeKind !== 'verse') {
+            this.scopeEl = head.createSpan({
+                cls: 'bible-qi-scope',
+                text: this.scopeKind === 'notes' ? '仅注解' : '经文+注解'
+            });
+        }
         this.queryEl = head.createSpan({ cls: 'bible-qi-query', text: this.query });
         this.countEl = head.createSpan({ cls: 'bible-qi-count', text: '共 ' + this.results.length + ' 节' });
         // 工具条：全选 / 取消、复制、投影（与经文弹窗一致的操作入口）
         const tools = contentEl.createDiv({ cls: 'bible-qi-tools' });
         this.selectAllBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '全选', attr: { type: 'button' } });
+        this.selectAllBtn.title = '全选本页 / 取消全选（打开弹窗时焦点就在这，空格即可；← → 在五个按钮间切换）';
         this.selectAllBtn.addEventListener('click', () => this.toggleAll());
-        tools.createEl('button', { cls: 'bible-qi-btn', text: '复制', attr: { type: 'button' } })
-            .addEventListener('click', () => this.copyPicked());
-        tools.createEl('button', { cls: 'bible-qi-btn', text: '投影', attr: { type: 'button' } })
-            .addEventListener('click', (e) => this.projectPicked(e.currentTarget || e.target));
+        this.copyBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '复制', attr: { type: 'button' } });
+        this.copyBtn.title = '复制已选经文（焦点在这里时按空格等于点它）';
+        this.copyBtn.addEventListener('click', () => this.copyPicked());
+        this.projectBtn = tools.createEl('button', { cls: 'bible-qi-btn', text: '投影', attr: { type: 'button' } });
+        this.projectBtn.title = '投影已选经文（焦点在这里时按空格等于点它）';
+        this.projectBtn.addEventListener('click', (e) => this.projectPicked(e.currentTarget || e.target));
         this.listEl = contentEl.createDiv({ cls: 'bible-qi-list' });
+        // 记下「上一次焦点所在的经文行」：从工具按钮按 ↑↓ 时，先回到那一节再上下走
+        try {
+            this._focusin = (ev) => {
+                const t = ev && ev.target;
+                if (!t) return;
+                const idx = this.rowChecks().indexOf(t);
+                if (idx !== -1) {
+                    this._lastRowIdx = idx;
+                    // 焦点落到某一行（Tab / 鼠标 / 方向键）：整行露出来，不留半行
+                    try { this.ensureRowVisible((t.closest && t.closest('.bible-qi-row')) || t.parentElement || null); } catch (e) { /* 忽略 */ }
+                }
+            };
+            if (this.listEl.addEventListener) this.listEl.addEventListener('focusin', this._focusin);
+        } catch (e) { /* 忽略：没有焦点跟踪也能靠方向键自己记 */ }
         const foot = contentEl.createDiv({ cls: 'bible-qi-foot' });
         this.pageInfo = foot.createSpan({ cls: 'bible-qi-page' });
         this.prevBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '上一页', attr: { type: 'button' } });
         this.nextBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '下一页', attr: { type: 'button' } });
         this.selInfo = foot.createSpan({ cls: 'bible-qi-sel' });
-        foot.createEl('button', { cls: 'bible-qi-btn', text: '取消', attr: { type: 'button' } })
-            .addEventListener('click', () => this.close());
-        foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '插入', attr: { type: 'button' } })
-            .addEventListener('click', () => this.insert());
+        this.cancelBtn = foot.createEl('button', { cls: 'bible-qi-btn', text: '取消', attr: { type: 'button' } });
+        this.cancelBtn.addEventListener('click', () => this.close());
+        this.insertBtn = foot.createEl('button', { cls: 'bible-qi-btn bible-qi-insert', text: '插入', attr: { type: 'button', title: '插入到笔记里（回车 / 确定键也行）' } });
+        this.insertBtn.addEventListener('click', () => this.insert());
         this.prevBtn.addEventListener('click', () => { if (this.page > 0) { this.page--; this.render({ restoreScroll: 0 }); } });
         this.nextBtn.addEventListener('click', () => {
             const pages = this.pageWindow(this.currentList()).pages;
@@ -3712,6 +3902,46 @@ class BibleQuickInsertModal extends Modal {
                 if (this.listEl && this.listEl.isConnected) this.render();
             }).catch(() => { /* 数据缺失时只显示纯文本 */ });
         }
+        // 焦点放在第一个按钮「全选」上：打开就能按空格全选（用户要的快捷操作）；
+        // 之后 ↓ 进列表逐节勾选，← → 在「全选 / 复制 / 投影 / 取消 / 插入」间切换，
+        // PageUp / PageDown 翻页，回车 / 确定键始终是「插入」。
+        this.focusDefault();
+        try {
+            const surface = this.contentEl;
+            setTimeout(() => {
+                if (!this.contentEl || this.contentEl !== surface) return;
+                if (!surface.isConnected) return;
+                const ae = this.activeEl();
+                const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+                // 焦点掉到 body / 弹窗容器上（Obsidian 自己的 open 收尾会动焦点）才纠正，
+                // 用户已经点/切到某个勾选框时不动
+                if (!ae || ae === d.body || (surface.contains && !surface.contains(ae))) this.focusDefault();
+            }, 30);
+        } catch (e) { /* 忽略 */ }
+    }
+
+    // 默认焦点：工具条第一个按钮「全选」（空格即全选）。
+    // 拿不到焦点时退回到正文，保证回车仍然能收到。
+    focusDefault() {
+        try {
+            const btn = this.selectAllBtn;
+            if (btn && typeof btn.focus === 'function') {
+                btn.focus({ preventScroll: true });
+                if (this.activeEl() === btn) return;
+            }
+        } catch (e) { /* 忽略，走正文兜底 */ }
+        this.focusSurface();
+    }
+
+    // 把焦点放到弹窗正文（可聚焦的 div）上：空格不会触发任何按钮，
+    // 回车 / 确定键则照常由 handleKeydown 转成「插入」。
+    focusSurface() {
+        try {
+            const el = this.contentEl;
+            if (!el) return;
+            if (typeof el.setAttribute === 'function') el.setAttribute('tabindex', '-1');
+            if (typeof el.focus === 'function') el.focus({ preventScroll: true });
+        } catch (e) { /* 忽略：拿不到焦点时仍可点按钮 */ }
     }
 
     // 当前视图的条目：搜索结果 / 某一章的上下文（统一返回经文条目本身）
@@ -3770,6 +4000,8 @@ class BibleQuickInsertModal extends Modal {
 
     render(opts) {
         const opt = opts || {};
+        // 本页经文行的勾选框，按显示顺序登记：↑↓ 在这里面移动焦点
+        this._rowChecks = [];
         const list = this.currentList();
         for (const it of list) this.cacheItem(it);
         // 重画会清空列表，先记下当前滚动位置：未指定时沿用，返回时由调用方显式恢复
@@ -3807,7 +4039,8 @@ class BibleQuickInsertModal extends Modal {
         this.queryEl.setText(this.view.kind === 'context'
             ? (this.view.bookShortName || '') + this.view.chapter + ' 章上下文'
             : this.query);
-        this.countEl.setText('共 ' + total + ' 节');
+        this.countEl.setText(this.scopeKind === 'notes' ? ('共 ' + total + ' 条注解')
+            : (this.scopeKind === 'both' ? ('共 ' + total + ' 条（经文 + 注解）') : ('共 ' + total + ' 节')));
         // 整卷查询时在页码后标出当前章，翻页时一眼知道翻到哪一章
         const chapterTag = (chapterRange && chapterRange.chapter)
             ? '（' + (chapterRange.bookShortName || '') + chapterRange.chapter + '章）'
@@ -3816,6 +4049,13 @@ class BibleQuickInsertModal extends Modal {
         this.prevBtn.disabled = this.page <= 0;
         this.nextBtn.disabled = this.page + 1 >= pages;
         this.updateSelInfo();
+        // 重画会连行里的勾选框一起换掉：焦点若跟着掉到 body，回车 / 方向键就没人接了。
+        // 回到默认焦点「全选」上（用户正停在勾选框上时不动）。
+        try {
+            const ae = this.activeEl();
+            const d = (this.contentEl && this.contentEl.ownerDocument) || document;
+            if (!ae || ae === d.body) this.focusDefault();
+        } catch (e) { /* 忽略 */ }
     }
 
     renderRow(it) {
@@ -3823,6 +4063,7 @@ class BibleQuickInsertModal extends Modal {
         // 从出处跳进上下文时高亮所点的那一节，便于一眼找回位置
         if (this.isFocusItem(it)) row.addClass('is-context-focus');
         const cb = row.createEl('input', { attr: { type: 'checkbox' } });
+        if (Array.isArray(this._rowChecks)) this._rowChecks.push(cb);
         cb.checked = this.isSelected(it);
         cb.addEventListener('change', () => {
             this.toggleItem(it);
@@ -3831,14 +4072,41 @@ class BibleQuickInsertModal extends Modal {
             this.updateSelInfo();
         });
         row.toggleClass('is-selected', cb.checked);
-        // 出处：点击让弹窗切到该经文的上下文（整章），顶部「返回」回到跳转前的位置
-        const refEl = row.createSpan({ cls: 'bible-qi-ref', text: it.bookShortName + it.chapter + ':' + it.verse + (it.part || '') });
-        refEl.title = '点击查看该经文的上下文（可用「返回」回到原处）';
+        // 出处：经文行显示「约3:29」；注解 / 串珠行显示「注1 / 串b」，
+        // 悬停标出它挂在哪一节，点开同样是该节的上下文（整章 + 顶部「返回」）。
+        const isNote = it.type === 'note' || it.type === 'chain';
+        const noteKind = (it.kind === 'r' || it.type === 'chain') ? 'r' : 'n';
+        // 注解 / 串珠也要写明出处（如「创1:26注2」），不能只写「注2」
+        const refEl = row.createSpan({
+            cls: 'bible-qi-ref' + (isNote ? ' bible-qi-ref-note' : ''),
+            text: isNote
+                ? (it.ref || ((noteKind === 'r' ? '串' : '注') + it.label))
+                : (it.bookShortName + it.chapter + ':' + it.verse + (it.part || ''))
+        });
+        refEl.title = isNote
+            ? ((it.bookShortName || '') + it.chapter + ':' + it.verse + (it.part || '') + ' 的' +
+                (noteKind === 'r' ? '串珠' : '注解') + '，点击查看该节上下文')
+            : '点击查看该经文的上下文（可用「返回」回到原处）';
         refEl.addEventListener('click', (e) => {
             e.preventDefault();      // 阻止 <label> 把这次点击当成勾选
             e.stopPropagation();
             this.openContext(it);
         });
+        if (isNote) {
+            // 注解 / 串珠行：正文按注解排版（多段之间保留空行），命中的关键词同样标色；
+            // 这类行本身没有 ¹ ᵃ 上标，也不再展开注解面板。
+            const noteTextEl = row.createDiv({ cls: 'bible-qi-text bible-qi-note-text' });
+            appendNoteBody(noteTextEl, it.content || '', null, null, this.keywords);
+            if (noteKind === 'r') {
+                for (const tv of (it.verses || [])) {
+                    noteTextEl.createDiv({
+                        cls: 'bible-qi-note-verse',
+                        text: tv.bookShortName + tv.chapter + ':' + tv.verse + (tv.part || '') + ' ' + (tv.content || '')
+                    });
+                }
+            }
+            return row;
+        }
         const textEl = row.createSpan({ cls: 'bible-qi-text' });
         // 注解 / 串珠打开时带 ¹ ᵃ 上标；复制仍用 item.content（不含上标）
         let panel = null;
@@ -3850,7 +4118,10 @@ class BibleQuickInsertModal extends Modal {
             }
         }
         if (panel) {
-            this.plugin.renderVerseTextWithMarkers(textEl, it, (kind, label) => this.toggleNotePanel(panel, it, kind, label));
+            this.plugin.renderVerseTextWithMarkers(textEl, it, (kind, label) => this.toggleNotePanel(panel, it, kind, label), this.keywords);
+        } else if (this.keywords.length) {
+            // 关键词命中的字标出来，和侧边栏搜索结果同一套 .bible-keyword
+            this.plugin.renderVerseTextWithMarkers(textEl, it, null, this.keywords);
         } else {
             textEl.setText(it.content || '');
         }
@@ -3893,7 +4164,7 @@ class BibleQuickInsertModal extends Modal {
             });
             const body = row.createDiv({ cls: 'bible-note-content' });
             body.createEl('span', { cls: 'bible-note-label bible-note-label-note', text: '注' + n[0] });
-            appendNoteBody(body, n[1], null, null);
+            appendNoteBody(body, n[1], null, null, this.keywords);
         }
         for (const r of refs) {
             const row = panel.createDiv({ cls: 'bible-note-item bible-note-item-ref' });
@@ -3923,7 +4194,9 @@ class BibleQuickInsertModal extends Modal {
                     e.stopPropagation();
                     this.openContext(tv);
                 });
-                vr.createEl('span', { cls: 'bible-note-ref-text', text: tv.content || '' });
+                const refTextEl = vr.createEl('span', { cls: 'bible-note-ref-text' });
+                if (this.keywords.length && this.plugin.appendHighlighted) this.plugin.appendHighlighted(refTextEl, tv.content || '', this.keywords);
+                else refTextEl.setText(tv.content || '');
             }
         }
         if (!notes.length && !refs.length) panel.createDiv({ cls: 'bible-note-empty', text: '（无注解 / 串珠）' });
@@ -4043,6 +4316,38 @@ class BibleQuickInsertModal extends Modal {
         } catch (e) { /* 忽略：拿不到布局信息时不额外滚动 */ }
     }
 
+    // 让整行（不是只让勾选框）完整落在列表可视区里，上下键移动焦点时不会只露半行。
+    // 行比可视区还高（很长的注解 / 上下文）时从行首贴顶显示，至少能看到这一节的开头。
+    ensureRowVisible(rowEl) {
+        if (!rowEl) return;
+        const apply = () => {
+            try {
+                const list = this.listEl;
+                if (!list || rowEl.isConnected === false) return;
+                const vh = list.clientHeight || 0;
+                if (vh <= 0) return;
+                const cur = list.scrollTop || 0;
+                const top = rowEl.offsetTop || 0;
+                const rh = rowEl.offsetHeight || 0;
+                if (rh <= 0) return;
+                const margin = 8;
+                let next = cur;
+                if (rh > vh - margin * 2) {
+                    // 行比可视区还高：贴顶显示行首（已对齐时不再动，避免上下键抖动）
+                    next = top - margin;
+                } else if (top < cur) {
+                    next = top - margin;
+                } else if (top + rh > cur + vh) {
+                    next = top + rh - vh + margin;
+                }
+                next = Math.max(0, Math.round(next));
+                if (next !== cur) list.scrollTop = next;
+            } catch (e) { /* 拿不到布局信息时保持原样 */ }
+        };
+        apply();
+        try { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply); } catch (e) { /* 忽略 */ }
+    }
+
     goBack() {
         if (!this.navStack.length) return;
         const prev = this.navStack.pop();
@@ -4073,7 +4378,11 @@ class BibleQuickInsertModal extends Modal {
         const picked = this.pickedItems();
         const verseCount = picked.filter(it => it.type === 'verse').length;
         const noteCount = picked.length - verseCount;
-        this.selInfo.setText('已选 ' + verseCount + ' 节' + (noteCount ? ' · ' + noteCount + ' 注/串' : ''));
+        // 只勾注解时不显示「0 节」：直接写条数，读数更直观
+        const parts = [];
+        if (verseCount) parts.push(verseCount + ' 节');
+        if (noteCount) parts.push(noteCount + ' 注/串');
+        this.selInfo.setText('已选 ' + (parts.length ? parts.join(' · ') : '0 节'));
         const list = this.currentList();
         const all = list.length > 0 && list.every(it => this.isSelected(it));
         this.selectAllBtn.setText(all ? '取消' : '全选');
@@ -4143,6 +4452,150 @@ class BibleQuickInsertModal extends Modal {
         return fallback;
     }
 
+    // 键盘约定：
+    //   回车 / 软键盘「确定」→ 插入（除「取消」上回车按取消处理）
+    //   ← → → 在「全选 / 复制 / 投影 / 取消 / 插入」之间移动焦点（空格执行当前按钮）
+    //   ↑ ↓ → 在经文行之间移动焦点（空格勾选 / 取消这一节）；
+    //           焦点不在行上时，先回到上一次所在的那一节，再以它为基准上下走
+    //   PageUp / PageDown → 上一页 / 下一页（翻完把焦点落到同一位置，继续用空格挑）
+    handleKeydown(e) {
+        if (!e || e.isComposing || e.keyCode === 229) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const key = e.key;
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+            if (this.moveRowFocus(key === 'ArrowDown' ? 1 : -1)) {
+                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+            }
+            return;
+        }
+        if (key === 'ArrowRight' || key === 'ArrowLeft') {
+            if (this.moveToolFocus(key === 'ArrowRight' ? 1 : -1)) {
+                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+            }
+            return;
+        }
+        if (key === 'PageDown' || key === 'PageUp') {
+            if (this.flipPage(key === 'PageDown' ? 1 : -1)) {
+                try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+            }
+            return;
+        }
+        if (key !== 'Enter' && e.keyCode !== 13) return;
+        // 唯一的例外：「取消」按钮（Tab 走到它）上回车 = 关闭，不能反手插入经文。
+        // 其余按钮（全选 / 复制 / 投影 / 翻页 / 插入）即使拿着焦点，回车也按「确定 = 插入」处理。
+        try {
+            const ae = this.activeEl();
+            if (ae && this.cancelBtn && ae === this.cancelBtn) return;
+        } catch (err) { /* 忽略：取不到焦点就按确定处理 */ }
+        try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* 忽略 */ }
+        this.insert();
+    }
+
+    // 当前焦点：用弹窗自己所在的 document（Obsidian 的弹出窗口里全局 document 不是同一个）
+    activeEl() {
+        try {
+            const d = (this.contentEl && this.contentEl.ownerDocument) ||
+                (this.containerEl && this.containerEl.ownerDocument) || document;
+            return d.activeElement || null;
+        } catch (e) { return null; }
+    }
+
+    // 一页里可以按方向键走的勾选框（只收经文行，注解 / 串珠面板里的不算：
+    // 那些行在展开后才存在，混进来会让上下移动跳得毫无规律）
+    rowChecks() {
+        return Array.isArray(this._rowChecks) ? this._rowChecks.filter(cb => cb && cb.isConnected !== false) : [];
+    }
+
+    // 左右键走的一排按钮：全选 / 复制 / 投影 / 取消 / 插入（上一页、下一页仍用 Tab / 点击）
+    navBtns() {
+        return [this.selectAllBtn, this.copyBtn, this.projectBtn, this.cancelBtn, this.insertBtn]
+            .filter(b => b && b.isConnected !== false);
+    }
+
+    // 把焦点交给某个元素（拿不到就返回 false，交给调用方兜底）
+    focusAt(el) {
+        if (!el || typeof el.focus !== 'function') return false;
+        try { el.focus({ preventScroll: true }); } catch (err) { try { el.focus(); } catch (err2) { /* 忽略 */ } }
+        try { if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); } catch (err) { /* 忽略 */ }
+        return true;
+    }
+
+    // 左右移动焦点：在「全选 / 复制 / 投影 / 取消 / 插入」之间循环；焦点在别处
+    // （经文行 / 翻页按钮）时按方向落到这一端（→ 全选，← 插入），不用 Tab 绕一圈
+    moveToolFocus(dir) {
+        const btns = this.navBtns();
+        if (!btns.length) return false;
+        const idx = btns.indexOf(this.activeEl());
+        let next;
+        if (idx === -1) next = dir > 0 ? 0 : btns.length - 1;
+        else {
+            next = idx + dir;
+            if (next < 0) next = btns.length - 1;
+            if (next >= btns.length) next = 0;
+        }
+        return this.focusAt(btns[next]);
+    }
+
+    // 上一次焦点所在的经文行（去过工具条 / 翻过页之后回来时以它为基准）
+    lastRowIndex(checks) {
+        const list = checks || this.rowChecks();
+        if (!list.length) return -1;
+        const n = Number(this._lastRowIdx);
+        if (!isFinite(n) || n < 0) return -1;
+        return Math.min(Math.floor(n), list.length - 1);
+    }
+
+    focusRowAt(i) {
+        const checks = this.rowChecks();
+        const cb = checks[i];
+        if (!cb) return false;
+        if (!this.focusAt(cb)) return false;
+        this._lastRowIdx = i;
+        // 焦点落在勾选框上，但滚动的必须是整行：长经文 / 长注解一行可能超过半屏，
+        // 只把勾选框滚进来会出现「焦点这节只露出半截」（上下键移动时尤其明显）。
+        let row = null;
+        try { row = (cb.closest && cb.closest('.bible-qi-row')) || cb.parentElement || null; } catch (e) { row = cb.parentElement || null; }
+        this.ensureRowVisible(row);
+        return true;
+    }
+
+    // 上下移动焦点：焦点不在行上（工具条 / 页脚 / 正文）时，先回到上一次所在的那一节，
+    // 再以它为基准上下走；第一行再 ↑ 回到「全选」，列表两端停住不偷偷翻页（翻页用 PageUp/PageDown）。
+    moveRowFocus(delta) {
+        const checks = this.rowChecks();
+        if (!checks.length) return false;
+        const idx = checks.indexOf(this.activeEl());
+        if (idx === -1) {
+            const last = this.lastRowIndex(checks);
+            if (last !== -1) return this.focusRowAt(last);
+            return this.focusRowAt(delta > 0 ? 0 : checks.length - 1);
+        }
+        if (idx === 0 && delta < 0) {
+            // 第一行再往上：回工具条第一格「全选」（空格即可全选）
+            if (this.focusAt(this.selectAllBtn)) return true;
+            return this.focusRowAt(0);
+        }
+        const next = Math.max(0, Math.min(checks.length - 1, idx + delta));
+        return this.focusRowAt(next);
+    }
+
+    // 上下翻页：记住当前焦点在第几行（没在行上就用上次所在的那节），
+    // 翻过去落在同一位置（不足则该页最后一行）
+    flipPage(dir) {
+        const pages = this.pageWindow(this.currentList()).pages;
+        const target = this.page + dir;
+        if (target < 0 || target >= pages) return false;
+        const checks = this.rowChecks();
+        const at = checks.indexOf(this.activeEl());
+        const keep = at !== -1 ? at : this.lastRowIndex(checks);
+        this.page = target;
+        this.render({ restoreScroll: 0 });
+        const after = this.rowChecks();
+        if (!after.length) return true;
+        this.focusRowAt(keep < 0 ? 0 : Math.min(keep, after.length - 1));
+        return true;
+    }
+
     insert() {
         const picked = this.pickedForOutput();
         if (!picked.length) { new Notice('请先选择经文，或勾选注解 / 串珠'); return; }
@@ -4164,6 +4617,18 @@ class BibleQuickInsertModal extends Modal {
     }
 
     onClose() {
+        try { if (this._keydown) this.containerEl.removeEventListener('keydown', this._keydown, true); }
+        catch (e) { /* 忽略 */ }
+        this._keydown = null;
+        try {
+            const d = (this.containerEl && this.containerEl.ownerDocument) || document;
+            if (this._docKeydown && d && d.removeEventListener) d.removeEventListener('keydown', this._docKeydown, true);
+            if (this._docClick && d && d.removeEventListener) d.removeEventListener('click', this._docClick, true);
+            if (this._trackFocus && this.containerEl && this.containerEl.removeEventListener) this.containerEl.removeEventListener('focusin', this._trackFocus);
+        } catch (e) { /* 忽略 */ }
+        this._docKeydown = null; this._docClick = null; this._trackFocus = null; this._lastFocusEl = null;
+        // 关窗顺手收起书卷补全浮层，避免残留浮层继续吞按键
+        try { if (this.plugin && typeof this.plugin.closeQuickInsertAbbr === 'function') this.plugin.closeQuickInsertAbbr(); } catch (e) { /* 忽略 */ }
         try { this.contentEl.empty(); } catch (e) { /* 忽略 */ }
         if (this.onDone) { try { this.onDone(); } catch (e) { /* 忽略 */ } }
     }
@@ -4437,9 +4902,10 @@ class BibleSearchEngine {
         const tokens = normalizedQuery.split(/[,，、；;\s。\.]+/)
             .map(t => t.trim()).filter(t => t.length > 0)
             .map(t => normalizeBookAbbr(t));
-        // 「csj 1:1」这类把短拼和章号用空格分开的写法：合并成一个 token 再走常规解析
+        // 「csj 1:1」这类把短拼和章号用空格分开的写法：合并成一个 token 再走常规解析。
+        // 中文书卷名同理（「约三 29」「太 1-4」「约 3:16」），否则后半截会被当成关键词。
         for (let i = 0; i < tokens.length - 1; i++) {
-            const shortName = bookAbbrOf(tokens[i]);
+            const shortName = bookAbbrOf(tokens[i]) || (BOOK_MAP[tokens[i]] ? tokens[i] : '');
             if (shortName && /^[\d０-９一二三四五六七八九十百零〇]/.test(tokens[i + 1])) {
                 tokens[i] = shortName + tokens[i + 1];
                 tokens.splice(i + 1, 1);
@@ -4573,16 +5039,33 @@ class BibleSearchEngine {
     }
 
     parseVerseReference(part) {
-        const ranges = [];
         let bookShortName = '';
         let remaining = '';
         for (const sn of SEARCH_BOOK_NAMES) {
             if (part.startsWith(sn)) { bookShortName = sn; remaining = part.slice(sn.length); break; }
         }
-        if (!bookShortName) return ranges;
+        if (!bookShortName) return [];
         const book = BOOK_MAP[bookShortName];
-        if (!book) return ranges;
+        if (!book) return [];
+        return this.parseVerseBody(remaining, book, bookShortName);
+    }
 
+    // 书卷名之后那一段（章 / 章:节 / 范围）→ 范围数组。
+    // 单独拆成一步，是为了让「约三29」这类写法能借基础书卷再解析一遍：
+    // 「约三」本是约翰三书（约叁）的别名，但它只有 1 章 14 节，
+    // 后面紧跟「章 + 节」时按惯例是「约翰福音 3:29」——
+    // 和笔记正文里的「约三19~20」走同一条消歧规则（见 parseRefCluster）。
+    parseVerseBody(remaining, book, bookShortName) {
+        const ranges = [];
+        if (book.maxChapters === 1 && /[一二三]$/.test(bookShortName || '')) {
+            const baseName = bookShortName.slice(0, -1);
+            const base = BOOK_MAP[baseName];
+            if (base && base.maxChapters > 1) {
+                const shifted = this.parseVerseBody(bookShortName.slice(-1) + remaining, base, baseName);
+                // 只有切过去后真的解析出节号才切换；单章书后面没跟节号时保持原书卷
+                if (shifted.some(r => r.startVerse != null && !r.chapterOnly)) return shifted;
+            }
+        }
         const rangeParts = remaining.split(/[~\-]/);
         if (rangeParts.length === 2) {
             const start = this.parseChapterVerse(rangeParts[0]);
@@ -4600,7 +5083,12 @@ class BibleSearchEngine {
                 const chText = s => String(s).trim().replace(/[章篇]$/, '');
                 const ch1 = parseNumber(chText(rangeParts[0]));
                 const ch2 = parseNumber(chText(rangeParts[1]));
-                if (!isNaN(ch1) && !isNaN(ch2) && ch1 >= 1 && ch2 >= ch1 && ch2 <= book.maxChapters) {
+                if (book.maxChapters === 1) {
+                    // 单章书：两端只写节号 → 第 1 章的节范围（犹19~21 / 俄3~5）
+                    if (!isNaN(ch1) && !isNaN(ch2) && ch1 >= 1 && ch2 >= ch1) {
+                        ranges.push({ bookId: book.id, startChapter: 1, startVerse: ch1, endChapter: 1, endVerse: ch2 });
+                    }
+                } else if (!isNaN(ch1) && !isNaN(ch2) && ch1 >= 1 && ch2 >= ch1 && ch2 <= book.maxChapters) {
                     ranges.push({
                         bookId: book.id, startChapter: ch1, startVerse: 1,
                         endChapter: ch2, endVerse: Number.MAX_SAFE_INTEGER, chapterOnly: true
@@ -4616,7 +5104,13 @@ class BibleSearchEngine {
                 // endVerse 用哨兵值，matchVerseRef 会把该章的所有节都纳入结果。
                 const chText = String(rangeParts[0]).trim().replace(/[章篇]$/, '');
                 const ch = parseNumber(chText);
-                if (!isNaN(ch) && ch >= 1 && ch <= book.maxChapters) {
+                if (book.maxChapters === 1) {
+                    // 单章书没有「第几章」的说法：裸数字按「第 1 章第 N 节」
+                    //（约叁13 / 犹19 / 俄3 / 门5），与笔记正文的引用识别同一口径。
+                    if (!isNaN(ch) && ch >= 1) {
+                        ranges.push({ bookId: book.id, startChapter: 1, startVerse: ch, endChapter: 1, endVerse: ch });
+                    }
+                } else if (!isNaN(ch) && ch >= 1 && ch <= book.maxChapters) {
                     ranges.push({
                         bookId: book.id, startChapter: ch, startVerse: 1,
                         endChapter: ch, endVerse: Number.MAX_SAFE_INTEGER, chapterOnly: true
@@ -19014,6 +19508,49 @@ class BibleSearchPlugin extends Plugin {
         document.addEventListener('keydown', this._quickAbbrKeyHandler, true);
         this.register(() => document.removeEventListener('keydown', this._quickAbbrKeyHandler, true));
         this.register(() => this.destroyQuickInsertAbbr());
+        // 闭合标记的兜底复核：不依赖 editor-change 单一路径。
+        // 输入法上屏 / 标点自动配对之后，editor-change 给的文本或光标可能还没落定，
+        // 甚至不再触发；这里在按键抬起、输入法合成结束时按最新编辑器状态再查一次。
+        this._qiComposing = false;
+        this._quickCompHandler = (e) => {
+            if (!e) return;
+            if (e.type === 'compositionstart') { this._qiComposing = true; return; }
+            this._qiComposing = false;
+            if (this._unloaded || this._qiIsBusy()) return;
+            if (!this.isNoteEditorFocus(e)) return;
+            this._scheduleQiWatch(30);
+        };
+        try {
+            document.addEventListener('compositionstart', this._quickCompHandler, true);
+            document.addEventListener('compositionend', this._quickCompHandler, true);
+        } catch (e) { /* 忽略 */ }
+        this.register(() => {
+            try {
+                document.removeEventListener('compositionstart', this._quickCompHandler, true);
+                document.removeEventListener('compositionend', this._quickCompHandler, true);
+            } catch (e) { /* 忽略 */ }
+        });
+        this._quickKeyupHandler = (e) => {
+            const k = e && e.key;
+            if (!e || this._qiComposing) return;
+            if (typeof k !== 'string') return;
+            // 只有可能补出分号 / 输入法上屏的按键抬起时才复核，导航键不掺和
+            if (k.length !== 1 && k !== 'Process' && k !== 'Unidentified') return;
+            if (this._unloaded || this._qiIsBusy()) return;
+            if (!this.isNoteEditorFocus(e)) return;
+            this._scheduleQiWatch(30);
+        };
+        try { document.addEventListener('keyup', this._quickKeyupHandler, true); } catch (e) { /* 忽略 */ }
+        this.register(() => { try { document.removeEventListener('keyup', this._quickKeyupHandler, true); } catch (e) { /* 忽略 */ } });
+        // input：编辑器文本变了就复核（输入法 / 自动配对插件直接改 DOM 时 keyup 可能收不到）
+        this._quickInputHandler = (e) => {
+            if (!e || this._qiComposing) return;
+            if (this._unloaded || this._qiIsBusy()) return;
+            if (!this.isNoteEditorFocus(e)) return;
+            this._scheduleQiWatch(25);
+        };
+        try { document.addEventListener('input', this._quickInputHandler, true); } catch (e) { /* 忽略 */ }
+        this.register(() => { try { document.removeEventListener('input', this._quickInputHandler, true); } catch (e) { /* 忽略 */ } });
 
         // 记录所有活着的视图实例：卸载时 workspace 的 leaf 查询可能漏掉弹出窗口 /
         // 折叠侧边栏里的延迟视图，届时还得靠这些引用把 DOM 清干净。
@@ -21579,36 +22116,7 @@ class BibleSearchPlugin extends Plugin {
 
     // 把一段文本按关键词切开，追加到容器（命中处包 .bible-keyword）
     appendHighlighted(container, text, keywords) {
-        if (!keywords || !keywords.length || !text) {
-            container.appendChild(document.createTextNode(text || ''));
-            return;
-        }
-        const matches = [];
-        for (const kw of keywords) {
-            const lower = text.toLowerCase();
-            const kwLower = kw.toLowerCase();
-            let idx = lower.indexOf(kwLower);
-            while (idx !== -1) {
-                matches.push({ start: idx, end: idx + kw.length });
-                idx = lower.indexOf(kwLower, idx + 1);
-            }
-        }
-        matches.sort((a, b) => a.start - b.start);
-        const merged = [];
-        for (const m of matches) {
-            if (merged.length === 0 || m.start >= merged[merged.length - 1].end) merged.push({ start: m.start, end: m.end });
-            else if (m.end > merged[merged.length - 1].end) merged[merged.length - 1].end = m.end;
-        }
-        let lastEnd = 0;
-        for (const seg of merged) {
-            if (seg.start > lastEnd) container.appendChild(document.createTextNode(text.slice(lastEnd, seg.start)));
-            const span = document.createElement('span');
-            span.className = 'bible-keyword';
-            span.textContent = text.slice(seg.start, seg.end);
-            container.appendChild(span);
-            lastEnd = seg.end;
-        }
-        if (lastEnd < text.length) container.appendChild(document.createTextNode(text.slice(lastEnd)));
+        return appendHighlightedText(container, text, keywords);
     }
 
     // 把经文按锚点切开，在标记处插入上标元素
@@ -22916,21 +23424,34 @@ class BibleSearchPlugin extends Plugin {
     // ===== 笔记区「；；查询；；」快速插入经文 =====
     // 查询既可以是经文出处（弗1:1-4），也可以是关键词（神的儿女）：两者都复用侧边栏
     // 那套 parseQuery / search，只是结果不送到侧边栏，而是送到编辑区的选择弹窗。
+    // 允许用前缀限定范围：「注解：…」只搜注解，「经文+注解：…」两者都搜（见 parseQuickInsertScope）。
     buildQuickInsertResults(query) {
         const results = [];
         const primaryKey = this.getPrimaryVersionKey();
         if (!primaryKey) return results;
-        const parsed = this.searchEngine.parseQuery(query);
+        const scopeInfo = parseQuickInsertScope(query);
+        const scope = scopeInfo.scope;
+        const text = scopeInfo.text;
+        // 作用范围随结果带出去：弹窗顶部标「仅注解 / 经文+注解」，计数文案也不同
+        results.scope = scope;
+        results.scopePrefix = scopeInfo.prefix;
+        results.keywords = [];
+        if (!text) return results;
+        const parsed = this.searchEngine.parseQuery(text);
         this.ensureVerseIndex();
         const hasRefs = !!(parsed.refs && parsed.refs.length);
         const hasKeywords = !!(parsed.keywords && parsed.keywords.length);
-        // 整卷书（弗 / csj）按「一章一页」翻页：整卷几百节按 50 条一页会把一章拆到两页，
-        // 也不是按章阅读的直觉；其余查询仍按 50 条一页
-        const chapterPaged = !hasKeywords && hasRefs &&
-            parsed.refs.some(r => r && r.wholeBook) &&
-            !(parsed.noteRefs && parsed.noteRefs.length);
-        if (hasRefs && !hasKeywords && !(parsed.noteRefs && parsed.noteRefs.length)) {
-            // 显式引用：展开到每一节；默认不勾选，由用户自己挑要插入的节
+        const hasNoteRefs = !!(parsed.noteRefs && parsed.noteRefs.length);
+        // 整卷书（弗 / csj）按「一章一页」翻页：只对经文范围有意义，注解结果不参与
+        const chapterPaged = scope !== 'notes' && !hasKeywords && hasRefs &&
+            parsed.refs.some(r => r && r.wholeBook) && !hasNoteRefs;
+        const pushNotesOf = (vi) => {
+            for (const noteItem of this.quickInsertNoteItemsOfVerse(vi)) {
+                results.push({ item: noteItem, selected: false });
+            }
+        };
+        if (hasRefs && !hasKeywords && !hasNoteRefs) {
+            // 显式引用：展开到每一节；注解范围只收这些节上的注解，「经文+注解」两种都要
             const seen = new Set();
             for (const ref of parsed.refs) {
                 if (ref.bookId == null) continue;
@@ -22947,18 +23468,98 @@ class BibleSearchPlugin extends Plugin {
                         seen.add(key);
                         const items = (this.verseIndex.get(key) || [])
                             .filter(it => it.versionKey === primaryKey && it.type === 'verse');
-                        for (const it of items) results.push({ item: it, selected: false });
+                        for (const it of items) {
+                            if (scope !== 'notes') results.push({ item: it, selected: false });
+                            if (scope !== 'verse') pushNotesOf(it);
+                        }
                     }
                 }
             }
         } else {
-            // 关键词（含引用+关键词混合）：走侧边栏同一套搜索与分词
-            const found = this.searchEngine.search(query, ['verse'], 'all', [], primaryKey);
-            for (const r of found) { r.selected = false; results.push(r); }
+            // 关键词（含引用+关键词混合）：走侧边栏同一套搜索与分词。
+            // 注解范围靠 engine 的两个开关控制，用完立刻恢复，不能影响侧边栏的检索状态。
+            const engine = this.searchEngine;
+            const prevInclude = !!engine.includeNotes;
+            const prevOnly = !!engine.notesOnly;
+            let found = [];
+            try {
+                if (typeof engine.setIncludeNotes === 'function') engine.setIncludeNotes(scope !== 'verse');
+                if (typeof engine.setNotesOnly === 'function') engine.setNotesOnly(scope === 'notes');
+                found = engine.search(text, ['verse'], 'all', [], primaryKey);
+            } finally {
+                if (typeof engine.setIncludeNotes === 'function') engine.setIncludeNotes(prevInclude);
+                if (typeof engine.setNotesOnly === 'function') engine.setNotesOnly(prevOnly);
+            }
+            // 引用 + 关键词时，注解命中也要落在引用范围内（engine 的注解匹配不看 refs）
+            const refHit = (item) => {
+                if (!hasRefs || !item) return true;
+                try { return parsed.refs.some(ref => engine.matchVerseRef(item, ref)); }
+                catch (e) { return true; }
+            };
+            for (const r of (found || [])) {
+                if (!r) continue;
+                if (r.isNote) {
+                    if (!refHit(r.item)) continue;
+                    const noteItem = this.buildQuickInsertNoteItem(r);
+                    if (noteItem) results.push({ item: noteItem, selected: false });
+                    continue;
+                }
+                if (scope === 'notes') continue;
+                if (!r.item || r.item.type !== 'verse') continue;
+                r.selected = false;
+                results.push(r);
+            }
         }
         // 结果数组上挂标记：整卷查询在弹窗里一章一页
         results.chapterPaged = chapterPaged;
+        // 分词出的关键词一起带出去：弹窗里据此把命中的字标出来（纯出处查询为空，不标）
+        results.keywords = (parsed.keywords || []).filter(k => k && String(k).trim());
         return results;
+    }
+
+    // 某一节上的注解（恢复本注）→ 弹窗条目：可勾选，插入时按「注N 正文」格式输出
+    quickInsertNoteItemsOfVerse(vi) {
+        const out = [];
+        if (!vi) return out;
+        const nd = this.getVerseNotes(vi.bookId, vi.chapter, vi.verse, vi.part);
+        const list = (nd && nd.n) ? nd.n : [];
+        for (const n of list) {
+            if (!n || !n[1]) continue;
+            const it = this.quickInsertNoteItem(vi, n[0], n[1], 'n');
+            if (it) out.push(it);
+        }
+        return out;
+    }
+
+    // 把一条注 / 串包成弹窗条目：与弹窗里勾选注解时同一套字段（kind / label / ref），
+    // itemKey 因此唯一（同一节的多条注不会互相顶掉），插入格式也走同一条分支。
+    quickInsertNoteItem(vi, label, text, kind) {
+        const src = (vi && vi.item) ? vi.item : vi;
+        if (!src) return null;
+        const isChain = kind === 'r';
+        const mark = isChain ? '串' : '注';
+        const it = this.buildNoteItem(src, isChain ? 'chain' : 'note', label, text,
+            (src.bookShortName || '') + src.chapter + ':' + src.verse + (src.part || '') + mark + label);
+        it.kind = isChain ? 'r' : 'n';
+        it.label = String(label);
+        return it;
+    }
+
+    // 检索结果里的注解命中 → 弹窗条目（保留原文，关键词高亮用同一份）
+    buildQuickInsertNoteItem(r) {
+        if (!r || !r.isNote) return null;
+        const kind = r.noteKind === 'r' ? 'r' : 'n';
+        const it = this.quickInsertNoteItem(r.item, r.noteLabel, r.noteText, kind);
+        if (!it || kind !== 'r') return it;
+        // 串珠带上被引各节，插入时与阅读页 / 弹窗里的串珠格式一致
+        const nd = this.getVerseNotes(it.bookId, it.chapter, it.verse, it.part);
+        const refs = (nd && nd.r) ? nd.r.filter(x => x[0] === r.noteLabel) : [];
+        const verses = refs.length ? this.getChainReferencedVerses(refs[0]) : [];
+        it.verses = (verses || []).map(tv => ({
+            bookShortName: tv.bookShortName, chapter: tv.chapter, verse: tv.verse,
+            part: tv.part || '', content: tv.content || ''
+        }));
+        return it;
     }
 
     // 快速插入弹窗里点出处后显示的「该节上下文」：主版本的整章经文，按节展开。
@@ -22978,7 +23579,7 @@ class BibleSearchPlugin extends Plugin {
         return out;
     }
 
-    // 插入 / 复制格式：经文「书卷章:节 正文」；注解「注1 正文」；串珠「串b 出处」+ 各节「出处 正文」。
+    // 插入 / 复制格式：经文「书卷章:节 正文」；注解「书卷章:节注N 正文」；串珠「书卷章:节串b 正文」+ 各节「出处 正文」。
     // 每条之间空一行；注解 / 串珠正文不含上标字符。
     formatQuickInsertText(results) {
         const blocks = [];
@@ -22990,51 +23591,201 @@ class BibleSearchPlugin extends Plugin {
                 continue;
             }
             if (it.type === 'note') {
+                // 出处必须带上经文位置（如「创1:26注2 正文」），只写「注2」离开弹窗
+                // 就不知道是哪一节的注解；条目缺 ref 时才退回旧的「注N」写法。
+                const mark = it.ref || ((it.kind === 'r' ? '串' : '注') + it.label);
                 if (it.kind === 'r') {
-                    const lines = ['串' + it.label + (it.content ? ' ' + it.content : '')];
+                    const lines = [mark + (it.content ? ' ' + it.content : '')];
                     for (const v of (it.verses || [])) {
                         lines.push(v.bookShortName + v.chapter + ':' + v.verse + (v.part || '') + ' ' + (v.content || ''));
                     }
                     blocks.push(lines.join('\n'));
                 } else {
-                    blocks.push('注' + it.label + ' ' + (it.content || ''));
+                    blocks.push(mark + ' ' + (it.content || ''));
                 }
             }
         }
         return blocks.join('\n\n');
     }
 
+    // 焦点是否在笔记编辑器里（弹窗 / 侧边栏输入框 / 其它界面里按键不归快速插入管）
+    isNoteEditorFocus(e) {
+        try {
+            const tgt = (e && e.target) ? e.target : ((typeof document !== 'undefined') ? document.activeElement : null);
+            if (!tgt) return false;
+            if (typeof tgt.closest === 'function') {
+                if (tgt.closest('.modal-container')) return false;
+                if (tgt.closest('.cm-editor, .CodeMirror, .markdown-source-view, .markdown-preview-view, .markdown-embed')) return true;
+            }
+            return !!tgt.isContentEditable;
+        } catch (err) { return false; }
+    }
+
+    // 当前活动笔记编辑器（editor-change 之外的兜底复核用）
+    activeQuickInsertEditor() {
+        try {
+            const ws = this.app && this.app.workspace;
+            const ae = ws && ws.activeEditor;
+            if (ae && ae.editor && typeof ae.editor.getLine === 'function') return ae.editor;
+            const leaf = ws && ws.activeLeaf;
+            const ed = leaf && leaf.view && leaf.view.editor;
+            if (ed && typeof ed.getLine === 'function') return ed;
+        } catch (err) { /* 忽略 */ }
+        return null;
+    }
+
+    // 是否正在开弹窗 / 弹窗已开着（带超时自愈：异常等待太久不会永久上锁）
+    _qiIsBusy() {
+        if (this._quickInsertOpen) return true;
+        if (this._qiPending) {
+            if ((Date.now() - (this._qiPendingAt || 0)) > 12000) { this._qiPending = false; this._qiPendingAt = 0; return false; }
+            return true;
+        }
+        return false;
+    }
+
+    // 按编辑器最新文本 + 光标复核闭合标记；slack 允许光标停在收尾「；；」之前几格。
+    // 返回 true 表示已触发（或同一标记刚触发过、在防抖窗口内）。
+    _qiCheckLine(editor, line, slack) {
+        if (this._unloaded || this._qiIsBusy()) return false;
+        if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') return false;
+        try {
+            const c = editor.getCursor('head') || editor.getCursor();
+            if (!c || c.line !== line || typeof c.ch !== 'number') return false;
+            const t = editor.getLine(line);
+            if (typeof t !== 'string') return false;
+            const mk = extractQuickInsertMarker(t, c.ch);
+            if (!mk) return false;
+            const sl = (typeof slack === 'number') ? slack : 2;
+            // 收尾分号后面可能被自动补全顺手带上空白（或光标停在空白之后）：都算落在标记上
+            const tailLen = (/^\s*/.exec(t.slice(mk.toCh)) || [''])[0].length;
+            if (c.ch < mk.toCh - sl || c.ch > mk.toCh + tailLen) return false;
+            const sig = this._qiMarkerSig(line, mk);
+            // 刚关弹窗时原样没动的那处标记（焦点 / 选区变化触发的事件）不再自动重弹
+            const handled = this._qiHandled;
+            if (handled && handled.sig === sig && handled.text === t) return false;
+            const skip = this._qiSkip;
+            if (skip && skip.sig === sig && (Date.now() - skip.ts) < 600) return true;
+            this.closeQuickInsertAbbr();
+            this._qiSkip = { sig, ts: Date.now() };
+            this._openQuickInsertMarker(editor, line, mk);
+            return true;
+        } catch (err) { return false; }
+    }
+
+    // 兜底复核（按键抬起 / 输入法合成结束）：延迟一拍按最新编辑器状态再查
+    _scheduleQiWatch(delay) {
+        try {
+            if (this._unloaded || this._qiIsBusy()) return;
+            const ed = this.activeQuickInsertEditor();
+            if (!ed || typeof ed.getCursor !== 'function') return;
+            const wait = (typeof delay === 'number' && delay >= 0) ? delay : 30;
+            if (this._qiWatchTimer) { try { clearTimeout(this._qiWatchTimer); } catch (err) { /* 忽略 */ } }
+            this._qiWatchTimer = setTimeout(() => {
+                this._qiWatchTimer = null;
+                if (this._unloaded || this._qiIsBusy() || this._qiComposing) return;
+                try {
+                    const c = ed.getCursor('head') || ed.getCursor();
+                    if (!c || typeof c.line !== 'number') return;
+                    this._qiCheckLine(ed, c.line, 2);
+                } catch (err) { /* 忽略 */ }
+            }, wait);
+        } catch (err) { /* 忽略 */ }
+    }
+
     // 编辑器变更：闭合标记 → 弹结果窗；未闭合的短拼 → 弹书卷补全候选。
-    // 输入法合成中、代码块 / frontmatter、弹窗已开着都不触发。
+    // 代码块 / frontmatter、弹窗已开着都不触发；输入法合成中只收浮层、等合成结束再复核。
     _onQuickInsertEditorChange(editor, info) {
-        if (this._unloaded || this._quickInsertOpen) return;
+        if (this._unloaded || this._qiIsBusy()) return;
+        let lineNo = -1;
         try {
             if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') return;
             const cur = editor.getCursor('head') || editor.getCursor();
             if (!cur || typeof cur.line !== 'number' || typeof cur.ch !== 'number') return;
+            lineNo = cur.line;
             const lineText = editor.getLine(cur.line);
+            if (typeof lineText !== 'string') return;
+            // 标记所在行文本变了（改动 / 删除重打）→ 解除「刚关窗标记不重弹」的保护
+            if (this._qiHandled && this._qiHandled.line === cur.line && this._qiHandled.text !== lineText) {
+                this._qiHandled = null;
+            }
             const marker = extractQuickInsertMarker(lineText, cur.ch);
             if (!marker) {
                 this.refreshQuickInsertAbbr(editor, cur, lineText);
-                return;
+            } else {
+                // 标记已闭合：补全浮层立刻收掉，绝不能让浮层留着吞 Esc / 方向键
+                this.closeQuickInsertAbbr();
+                const sig = this._qiMarkerSig(cur.line, marker);
+                const handled = this._qiHandled;
+                if (handled && handled.sig === sig && handled.text === lineText) return;
+                // 输入法合成中不抢着开弹窗（合成期间开 Obsidian 弹窗容易把输入法 / 键盘状态搞乱），
+                // 等 compositionend 后的复核再开
+                if (this._qiComposing) {
+                    this._scheduleQiWatch(30);
+                    return;
+                }
+                const tailLen = (/^\s*/.exec(lineText.slice(marker.toCh)) || [''])[0].length;
+                if (cur.ch >= marker.toCh - 1 && cur.ch <= marker.toCh + tailLen) {
+                    this._qiSkip = { sig, ts: Date.now() };
+                    this._openQuickInsertMarker(editor, cur.line, marker);
+                    return;
+                }
             }
-            this.closeQuickInsertAbbr();
-            if (cur.ch !== marker.toCh) return;
-            const lines = [];
-            for (let i = 0; i <= cur.line; i++) lines.push(editor.getLine(i));
-            if (quickInsertInNonProse(lines, cur.line)) return;
-            marker.line = cur.line;
-            // 立即上锁：数据若尚未加载，await 期间的输入不能弹出第二个窗口
-            this._quickInsertOpen = true;
-            void this._openQuickInsert(editor, marker);
         } catch (e) {
             this._quickInsertOpen = false;
         }
+        // 兜底复查：editor-change 触发瞬间文本 / 光标可能还没落定（输入法上屏、自动配对标点、
+        // 一次补全拆成两步），或合成刚结束；只要这行里有「；；」就下一拍按最新文本 + 光标
+        // 再查，25ms 没成再过 120ms 补一次，避免刚补全的分号漏掉弹窗、要删掉重打才触发。
+        try {
+            const nowText = (lineNo >= 0) ? editor.getLine(lineNo) : '';
+            if (typeof nowText !== 'string' || !/[；;]{2}/.test(nowText)) return;
+            if (this._qiRecheckTimer) { try { clearTimeout(this._qiRecheckTimer); } catch (e) { /* 忽略 */ } }
+            if (this._qiRecheckLateTimer) { try { clearTimeout(this._qiRecheckLateTimer); } catch (e) { /* 忽略 */ } }
+            const line = lineNo;
+            this._qiRecheckTimer = setTimeout(() => {
+                this._qiRecheckTimer = null;
+                if (this._unloaded || this._qiIsBusy()) return;
+                if (this._qiComposing) { this._scheduleQiWatch(40); return; }
+                this._qiCheckLine(editor, line, 2);
+            }, 25);
+            this._qiRecheckLateTimer = setTimeout(() => {
+                this._qiRecheckLateTimer = null;
+                if (this._unloaded || this._qiIsBusy() || this._qiComposing) return;
+                this._qiCheckLine(editor, line, 2);
+            }, 120);
+        } catch (e) { /* 忽略 */ }
+    }
+
+    // 标记签名：同一处标记（行号 + 起止 + 查询）用来避免即时路径与兜底复查重复弹窗
+    _qiMarkerSig(line, marker) {
+        return line + '|' + marker.fromCh + '|' + marker.toCh + '|' + marker.query;
+    }
+
+    // 真正去开快速插入弹窗：非正文区不触发；上锁防重复
+    _openQuickInsertMarker(editor, line, marker) {
+        if (this._unloaded || this._qiIsBusy() || !marker) return;
+        try {
+            const lines = [];
+            for (let i = 0; i <= line; i++) lines.push(editor.getLine(i));
+            if (quickInsertInNonProse(lines, line)) return;
+        } catch (e) { return; }
+        marker.line = line;
+        // 弹窗一开就把书卷补全浮层收掉：浮层还开着时，它的文档级 keydown 捕获会吞掉
+        // Esc / Enter / 方向键，导致弹窗按 Esc 关不掉、Ctrl+P 也打不开命令面板。
+        this.closeQuickInsertAbbr();
+        // 立即上锁：数据若尚未加载，await 期间的输入不能弹出第二个窗口
+        this._quickInsertOpen = true;
+        void this._openQuickInsert(editor, marker);
     }
 
     // ===== ；；标记内的书卷短拼补全（与侧边栏共用候选 / 样式）=====
     refreshQuickInsertAbbr(editor, cur, lineText) {
-        if (this._quickInsertOpen || (this._lastKeydown && this._lastKeydown.composing)) return;
+        if (this._quickInsertOpen || this._qiPending || (this._lastKeydown && this._lastKeydown.composing)) {
+            // 合成中 / 弹窗开着时不弹候选；已经开着的旧浮层必须收掉，不能留着吞按键
+            this.closeQuickInsertAbbr();
+            return;
+        }
         if (editor && cur && quickInsertInNonProse(this._qiLinesBefore(editor, cur.line), cur.line)) {
             this.closeQuickInsertAbbr(); return;
         }
@@ -23173,6 +23924,10 @@ class BibleSearchPlugin extends Plugin {
     }
 
     destroyQuickInsertAbbr() {
+        if (this._qiRecheckTimer) { try { clearTimeout(this._qiRecheckTimer); } catch (e) { /* 忽略 */ } this._qiRecheckTimer = null; }
+        if (this._qiRecheckLateTimer) { try { clearTimeout(this._qiRecheckLateTimer); } catch (e) { /* 忽略 */ } this._qiRecheckLateTimer = null; }
+        if (this._qiWatchTimer) { try { clearTimeout(this._qiWatchTimer); } catch (e) { /* 忽略 */ } this._qiWatchTimer = null; }
+        this._qiPending = false; this._qiPendingAt = 0;
         const st = this._qiAbbr;
         if (st && st.el && st.el.parentNode) { try { st.el.parentNode.removeChild(st.el); } catch (e) { /* 忽略 */ } }
         this._qiAbbr = null;
@@ -23208,7 +23963,25 @@ class BibleSearchPlugin extends Plugin {
     handleQuickInsertAbbrKey(e) {
         const st = this._qiAbbr;
         if (!st || !st.open || !e) return;
+        // 弹窗已开着 / 正在开弹窗 / 浮层已不在文档里：补全浮层不许再吞任何按键，立即收掉放行
+        if (this._quickInsertOpen || this._qiPending || (st.el && st.el.isConnected === false)) {
+            this.closeQuickInsertAbbr();
+            return;
+        }
         if (e.isComposing || e.keyCode === 229) return;
+        // 只有焦点确实在笔记编辑器里（或补全浮层内）才接管方向键 / Enter / Esc。
+        // 焦点在 Obsidian 弹窗或其它界面时一律放行：否则残留的浮层会把 Esc 关弹窗、
+        // 命令面板等全局按键全吞掉。
+        const tgt = e.target || ((typeof document !== 'undefined') ? document.activeElement : null);
+        if (tgt && typeof tgt.closest === 'function' && tgt.closest('.modal-container')) {
+            this.closeQuickInsertAbbr();
+            return;
+        }
+        const inEditor = this.isNoteEditorFocus(e) || (st.el && st.el.contains && st.el.contains(tgt));
+        if (!inEditor) {
+            this.closeQuickInsertAbbr();
+            return;
+        }
         const k = e.key;
         if (k === 'ArrowDown' || k === 'ArrowUp') {
             e.preventDefault(); e.stopPropagation();
@@ -23224,31 +23997,93 @@ class BibleSearchPlugin extends Plugin {
     }
 
     async _openQuickInsert(editor, marker) {
+        const token = (this._qiToken = (this._qiToken || 0) + 1);
+        this._qiPending = true;
+        this._qiPendingAt = Date.now();
+        let modal = null;
         try {
             if (!this.allItems || !this.allItems.length) await this.loadBibleData();
-            if (this._unloaded) { this._quickInsertOpen = false; return; }
+            if (this._unloaded || this._qiToken !== token) return;
+            const scopeInfo = parseQuickInsertScope(marker.query);
+            // 注解范围要先备好注解数据（与侧边栏一样受「恢复本注解 / 串珠」开关约束）
+            if (scopeInfo.scope !== 'verse') {
+                if (!(this.settings && this.settings.showNotes)) {
+                    new Notice('检索注解需要先在插件设置里开启「恢复本注解 / 串珠」');
+                    return;
+                }
+                await this.loadNotesData();
+                if (this._unloaded || this._qiToken !== token) return;
+                this.attachNotesToItems();
+                if (!this.notesData || !Object.keys(this.notesData).length) {
+                    new Notice('还没有注解数据：请先在插件设置里下载「恢复本注解 / 串珠」');
+                    return;
+                }
+            }
             const results = this.buildQuickInsertResults(marker.query);
             if (!results.length) {
-                this._quickInsertOpen = false;
-                new Notice('未找到与「' + marker.query + '」匹配的经文');
+                const scopeWord = scopeInfo.scope === 'notes' ? '注解'
+                    : (scopeInfo.scope === 'both' ? '经文或注解' : '经文');
+                new Notice('未找到与「' + (scopeInfo.text || marker.query) + '」匹配的' + scopeWord);
                 return;
             }
             const range = {
                 from: { line: marker.line, ch: marker.fromCh },
                 to: { line: marker.line, ch: marker.toCh }
             };
-            this._quickInsertModal = new BibleQuickInsertModal(
+            const sig = this._qiMarkerSig(marker.line, marker);
+            const onDone = () => {
+                this.closeQuickInsertAbbr();
+                // 已经被新的弹窗顶替：旧弹窗的关闭回调不能把新弹窗的状态清掉
+                if (this._quickInsertModal && this._quickInsertModal !== modal) return;
+                this._quickInsertModal = null;
+                this._quickInsertOpen = false;
+                // 记下这次关窗时的标记：光标挪回 / 焦点回编辑器产生的 editor-change
+                // 不会再立刻把同一个标记重新弹一遍
+                try {
+                    const txt = (editor && typeof editor.getLine === 'function') ? editor.getLine(marker.line) : null;
+                    if (typeof txt === 'string') this._qiHandled = { line: marker.line, sig, text: txt };
+                } catch (e) { /* 忽略 */ }
+                this._qiIgnoreUntil = Date.now() + 200;
+            };
+            modal = new BibleQuickInsertModal(
                 this.app, this, marker.query, results, editor, range,
-                () => { this._quickInsertOpen = false; this._quickInsertModal = null; },
-                { chapterPaged: !!results.chapterPaged }
+                onDone,
+                {
+                    chapterPaged: !!results.chapterPaged,
+                    keywords: results.keywords || [],
+                    scope: results.scope || 'verse'
+                }
             );
-            this._quickInsertModal.open();
+            this._quickInsertModal = modal;
+            this._quickInsertOpen = true;
+            this.closeQuickInsertAbbr();
+            // 不能在 editor-change / 按键回调里同步调 modal.open()：Obsidian 弹窗打开会往
+            // 键盘作用域栈里压 Scope，推迟到当前事件处理结束之后再开更稳妥。
+            const openModal = () => {
+                if (this._unloaded || this._quickInsertModal !== modal) return;
+                try {
+                    modal.open();
+                } catch (err) {
+                    console.error('[Bible] 快速插入经文弹窗打开失败:', err);
+                    if (this._quickInsertModal === modal) { this._quickInsertModal = null; this._quickInsertOpen = false; }
+                    try { modal.close(); } catch (e2) { /* 忽略 */ }
+                }
+            };
+            if (typeof setTimeout === 'function') setTimeout(openModal, 0);
+            else openModal();
         } catch (e) {
+            if (this._quickInsertModal === modal) this._quickInsertModal = null;
             this._quickInsertOpen = false;
             console.error('[Bible] 快速插入经文失败:', e);
+        } finally {
+            if (this._qiToken === token) {
+                this._qiPending = false;
+                this._qiPendingAt = 0;
+                // 没真正建起弹窗（数据缺失 / 未找到等提前退出）时要解锁，绝不能永久上锁
+                if (!modal || this._quickInsertModal !== modal) this._quickInsertOpen = false;
+            }
         }
     }
-
 
     // 上下文跨段落（跨块元素）持久化：只写章节未写书卷时，沿用本文档前文中最后出现的书卷。
     // MarkdownPostProcessor 对每个块元素单独调用，局部变量无法跨块传递，因此存到实例上。

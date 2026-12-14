@@ -70,6 +70,7 @@
 - **版本管理设置**：全新的版本管理界面，支持启用/禁用版本、设置主版本、删除版本、下载新版本
 - **圣经搜索**：支持主题、纲目、经文、注解四种检索类型；可按全部圣经或自定义书卷范围搜索；检索整章、章范围、整卷（含书卷简拼）时，结果最前会自动带出该书卷简介，排在纲目与经文之前
 - **智能检索语法**：支持经文出处（`太1:1`、`路一1～3`）、按注/串出处（`1:26注2`、`创1:26串1`）、关键词（多词组合匹配）、以及混合检索
+- **笔记区快速插入经文**：在笔记正文输入 `；；弗1:1-4；；` 或 `;;神的儿女;;` 即弹出经文选择窗，可勾选经文、注解与串珠并复制或投影，插入后标记整段替换为经文正文；支持 `注解：` / `z：` / `经文+注解：` / `经文注解：` / `jz：` 范围前缀与完整键盘操作
 - **阅读模式**：书卷/章节网格浏览，点击顶部书卷名 / 章数快速跳转，字体调节；每卷第一章开头显示该书卷简介（著者 / 著时 / 著地 / 涵盖时段 / 主题等）与书卷主题，二者都排在纲目前面，第二章起不再重复显示；书卷简介与主题同纲目、经文一样可选中、复制、投影
 - **恢复本注解与串珠**：恢复本（CRV）配套的注解与串珠数据，经文中以 ¹ ᵃ 上标内嵌，点击即在该节下方展开注文或串珠经文；注解/串珠可点击选中、复制、投影；支持「恢复本注解 / 串珠」开关，在阅读笔记、圣经检索 / 阅读页、经文弹窗等场景下按 **A** 一键开关（在输入框或笔记正文中打字时不会误触），数据首次用到时按需下载
 - **投影模式**：选中内容后可逐节、并列或混合投影，支持键盘/滚轮/触屏操作；投影内可直接打开检索窗口检索新内容并更新投影，检索整章 / 章范围 / 整卷时同样会在第一页（并列整卷时是第一章页首）带出书卷简介，排在主题与纲目前；投影正文的注解（蓝）/串珠（琥珀）按段落分段渲染，可点选复制
@@ -163,7 +164,7 @@
 1. 点击左侧边栏 📖 图标或运行命令「打开圣经检索」
 2. 点击「对照」按钮，在侧边栏勾选要使用的圣经版本（可多选）
 3. 勾选多个版本时，最上方的版本为主版本，其余为对照版本，可拖动调整顺序
-4. 选择检索种类（主题/纲目/经文）和范围，输入内容后点击「🔍 查询」
+4. 选择检索种类（主题/纲目/经文/注解）和范围，输入内容后点击「🔍 查询」
 5. 开启多版本对照后，搜索结果下方会显示其他版本的对照经文
 6. 点击结果卡片选中（可排序、标记并列），对照版本也有独立的候选框可选中
 7. 点击「逐节/并列/混合投影」进行投影
@@ -278,6 +279,15 @@
   - 全屏图标（同一按钮切换）：把投影恢复为满屏
   - `✕`：关闭投影
 - `ESC`：退出投影（菜单开着先收菜单；全屏投影先退回窗口，再按一次才关闭）
+
+### 笔记区快速插入经文
+
+在笔记正文里输入 `；；弗1:1-4；；` 或 `;;神的儿女;;`，补全收尾的 `；；` 就会弹出经文选择窗（全角、半角分号都认，可混用；代码块与 frontmatter 内不触发）。弹窗里可以勾选、翻页，按「插入」后整段标记会被替换成经文正文；「全选 / 复制 / 投影」与侧边栏一致，投影支持逐节、并列、混合。
+
+- **只查注解 / 经文 + 注解**：在标记里加范围前缀——`注解：` 或 `z：` 只搜注解正文；`经文+注解：`、`经文注解：` 或 `jz：` 同时搜经文与注解（例如 `；；注解：新妇；；`）。注解 / 串珠行会标明出处（如 `创1:26注2`），插入后同样带出处。
+- **键盘操作**：打开后焦点在「全选」，`空格` 执行当前焦点；`← / →` 在「全选 / 复制 / 投影 / 取消 / 插入」之间移动，`↑ / ↓` 选择经文（焦点行会完整滚进视野），`PageUp / PageDown` 翻页，`回车`（或软键盘确定键）直接插入；`Esc` 关闭弹窗。
+- **弹窗内显示**：搜到的关键词会高亮，注解与串珠也能一起勾选；点弹窗边框或切到别的软件再回来，方向键与空格照样可用。
+- **输入提示**：在标记内输入书卷短拼（如 `；；csj`）会弹出候选，`↑ / ↓` 选择、`Enter / Tab` 补全、`Esc` 取消；撞车短拼会补成唯一写法。
 
 ### 自动识别文章中的圣经引用
 
@@ -443,6 +453,7 @@ The plugin works on desktop and mobile. Data files are stored inside the vault a
 
 - **Search**: click the 📖 ribbon icon (or run the "Open Bible Search" command). Pick the search type (theme / outline / verse / note) and range, type a query, and search.
 - **Search syntax**: verse references like `太1:1`, `路一1～3`, `加1:1-2:5`, note/chain references like `1:26注2` / `创1:26串1`, plus keyword matching. Space/`、` = AND, `，`/`,` = ordered AND, `；`/`;` = ordered OR, `。`/`.` = unordered OR.
+- **Quick insert in notes**: type `；；弗1:1-4；；` or `;;神的儿女;;` in a note to open the verse picker; press `Enter` to insert, use `↑/↓` for verses (the focused row scrolls fully into view), `←/→` across the buttons, `Space` to activate the focused control, `PageUp/PageDown` to flip pages. Add `注解：`/`z：` to search notes only, or `经文+注解：`/`经文注解：`/`jz：` for verses plus notes; note rows show their full reference (e.g. `创1:26注2`).
 - **Comparison reading**: click the "对照" button to enable side-by-side versions. The top version is the primary one; drag to reorder. Each version's verses have independent checkboxes for copying and projection.
 - **Reader view**: switch to the "圣经阅读" tab, pick a book and chapter, then read. The current book is highlighted in the book dropdown, and two tiny prev/next-chapter buttons sit at the right of the "本页操作" header for quick chapter jumps (first/last chapter greyed out). Recovery Version verses carry ¹ ᵃ superscripts — click to expand the note or chain (selectable, copyable, projectable); switching the primary version to CRV auto-enables notes, and the **Ctrl/Cmd + Shift + A** shortcut toggles them. A font button next to "全局操作" resizes the reader. Selected verses can be copied or projected.
 - **Projection**: select verses, then choose "逐节 / 并列 / 混合投影". Controls: `←/→`/`Space` to navigate, `+/-` for font size, `Q`/`W`/`E` to switch between verse-by-verse / side-by-side / mixed modes live (no page turn needed), `T` to cycle straight to the next theme (clicking the theme icon opens a six-theme picker instead; the current theme is ticked and every row carries a colour swatch), `ESC` to exit. Click the page counter in the top-right corner to open a page grid / page-number input and jump straight to any slide; `R` and the reset button return to the default font size configured for the current device (desktop and mobile defaults are separate settings). The bottom bar uses icon buttons (`−`/`+` font size, reset, center, theme picker, search); the prev/next buttons stay pinned to both ends while the middle buttons wrap onto a second line in narrow windows. The search icon shrinks the projection horizontally and reveals the Bible search panel in the right sidebar; re-projecting updates the slide in place, and the maximize icon restores full screen. Notes (blue) and chains (amber) render as segmented paragraphs and are selectable for copy; in the two blue themes only, notes / chains switch to a red palette and book themes turn white. Six themes are available: Dark, Light, Jade/Green (screen `#e5f2e5`, per-item card `#dce8dc`, verse text `#000000`, outlines `#2f5c2f`, plus a high-contrast scrollbar and selected-item highlight), Light Yellow (the original yellow/black palette, kept as a separate theme), Sapphire Blue (the previous blue/yellow palette: screen `#003399`, verse text `#ffe600`), and Mixed Blue (screen `#001a52`, per-item card `#003399`, verse text `#ffff66`). `T` cycles Dark → Light → Jade/Green → Light Yellow → Sapphire Blue → Mixed Blue, while the picker switches directly. Only display labels changed; internal ids `dark / light / yellow / cream / sapphire / blue` stay stable, so saved default-theme settings remain valid. Long-press the top search box to open the book / chapter picker; it closes on `ESC`, on an outside click, on scroll, or when focus moves away.

@@ -7898,11 +7898,31 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 /* ===== 笔记区 ；；查询；； 快速插入经文弹窗 ===== */
 /* 宽度交给 Obsidian 的 modal 容器决定：早先写死 720px 会撑破容器，正文右侧被裁切 */
 .bible-quick-insert { width: 100%; max-width: 100%; }
+/* 关键词高亮：.bible-keyword 的颜色变量原本只定义在 .bible-search-container 里，
+   弹窗挂在 body 上取不到，这里补一份；再加浅底色，命中的字一眼能认出来。 */
+.bible-quick-insert {
+    --bible-keyword-color: #ff6b6b;
+    --bible-keyword-bg: rgba(255, 107, 107, 0.16);
+}
+.bible-quick-insert .bible-keyword {
+    color: var(--bible-keyword-color);
+    background: var(--bible-keyword-bg);
+    border-radius: 2px;
+    padding: 0 1px;
+}
 .bible-qi-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .bible-qi-title { font-weight: 600; font-size: 14px; }
 .bible-qi-query { color: var(--text-accent); font-family: var(--font-monospace); font-size: 13px; }
 .bible-qi-count { margin-left: auto; opacity: .6; font-size: 12px; }
 .bible-qi-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+/* ← → 在「全选 / 复制 / 投影 / 取消 / 插入」之间走：焦点环画明显些，
+   暗色主题下也一眼看出停在哪；「插入」保留自己的强调色底 */
+.bible-quick-insert .bible-qi-btn:focus {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 1px;
+    background: var(--background-modifier-hover);
+}
+.bible-quick-insert .bible-qi-insert:focus { background: var(--interactive-accent); }
 .bible-qi-list {
     position: relative;   /* 作为行 offsetTop 的基准，便于把焦点的这一节滚到中部 */
     max-height: 52vh; overflow-y: auto; overflow-x: hidden; padding: 4px;
@@ -7911,6 +7931,11 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-qi-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; line-height: 1.5; }
 .bible-qi-row:hover { background: var(--background-modifier-hover); }
 .bible-qi-row.is-selected { background: var(--background-modifier-selected); }
+/* 方向键在经文行之间移动焦点：整行描边，暗色主题下也一眼看出当前是哪一节 */
+.bible-qi-row:focus-within {
+    outline: 1px solid var(--interactive-accent);
+    outline-offset: -1px;
+}
 /* 从出处跳进上下文后，高亮所点的那一节（与选中样式可叠加，用竖线 + 描边区分） */
 .bible-qi-row.is-context-focus {
     background: var(--background-modifier-hover);
@@ -7919,7 +7944,17 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     outline-offset: -1px;
 }
 .bible-qi-row input[type="checkbox"] { margin-top: 4px; flex: 0 0 auto; }
-.bible-qi-ref { flex: 0 0 76px; font-weight: 600; color: var(--text-accent); font-size: 12px; padding-top: 1px; }
+.bible-qi-ref { flex: 0 0 92px; font-weight: 600; color: var(--text-accent); font-size: 12px; padding-top: 1px; white-space: nowrap; }
+/* 带前缀的查询（注解：/ 经文+注解：）：标题后的小标签，一眼看出列表的检索范围 */
+.bible-qi-scope {
+    font-size: 11px; line-height: 1.5; padding: 1px 7px; border-radius: 9px;
+    color: var(--text-on-accent); background: var(--interactive-accent);
+    align-self: center;
+}
+/* 注解 / 串珠结果行：出处带上经文位置（如「创1:26注2」），与经文出处列同宽 */
+.bible-qi-ref-note { flex-basis: 92px; }
+.bible-qi-note-text { font-size: 13px; line-height: 1.55; }
+.bible-qi-note-verse { margin-top: 4px; opacity: .85; }
 .bible-qi-text {
     flex: 1 1 auto; min-width: 0; font-size: 13px;
     white-space: normal; overflow-wrap: anywhere; word-break: break-word;
