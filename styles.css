@@ -8050,6 +8050,21 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     position: absolute;
     padding: 0;
 }
+/* 出处弹窗 / 快速插入弹窗里点开：与触发浮层同挂 body / 全屏元素，位置由 JS 按
+   当前标签页矩形给出；z-index 必须高于出处弹窗(10000)与菜单(10002)，否则被盖住。 */
+.bible-note-popup-host.is-floating {
+    position: fixed;
+    inset: auto;
+    padding: 0;
+    z-index: 10050;
+}
+.bible-note-popup-host.is-floating .bible-note-popup {
+    width: min(680px, 90%);
+    max-height: 80%;
+}
+.bible-note-popup-host.is-floating .bible-note-popup.is-large {
+    width: min(920px, 90%);
+}
 .bible-note-popup-host.is-scoped .bible-note-popup {
     width: min(680px, 90%);
     max-height: 80%;

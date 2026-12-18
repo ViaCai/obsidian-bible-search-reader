@@ -1653,6 +1653,20 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.4': `## [6.4.4] - 2026-12-18
+
+### 修复
+- **出处识别弹窗 / 快速插入弹窗里点注 / 串上标**：原先点击会把当前弹窗关掉、注串弹窗又出不来；现在注串弹窗会以当前标签页为参照正常打开，并盖在出处弹窗 / 快速插入弹窗之上，不再被挡住。
+- **投影里从出处弹窗点注 / 串**：原先不显示注串弹窗，现在能正常显示。
+
+### 本版同时包含 6.4.3 的全部功能（从更早版本直接升级也能用）
+- **点击注解 / 串珠上标改为弹窗显示**：对照页新增「点击标注用弹窗显示注解 / 串珠」开关（默认开启），点 \`¹ / ᵃ\` 即在弹窗里看对应注解或串珠；关闭后仍按原来的方式在经文下方展开。
+- **弹窗只出现在触发它的窗口**：侧边栏点的就挂在侧边栏，标签页、三旧一新、投影、经文浮窗同理；字号跟随所在窗口的经文，串珠里继续点开可逐层「← 返回」。
+- **投影弹窗跟随主题、不再透出经文**：蓝晶、浅黄等半透明框背景主题（含自定义主题的半透明 / 玻璃背景）改为叠一层不透明底色；切主题时弹窗颜色同步变化，开着弹窗也能按 \`T\` 换主题。
+- **弹窗尺寸按所在窗口计算**：最大宽度为所在窗口的 90%、最大高度为 80%，投影 / 三旧一新 / 侧边栏都适用。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.3': `## [6.4.3] - 2026-12-18
 
 ### 新增
@@ -3906,6 +3920,9 @@ class BibleQuickInsertModal extends Modal {
             try {
                 const t = e.target;
                 if (t && this.contentEl && this.contentEl.contains && this.contentEl.contains(t)) return;
+                // 注 / 串弹窗挂在同一个 Modal 容器里，但它不在 contentEl 内：
+                // 点其中的关闭 / 返回按钮不能当成「点了弹窗边框」去抢焦点。
+                if (t && typeof t.closest === 'function' && t.closest('.bible-note-popup-host')) return;
                 // 只处理点到弹窗自身（边框 / 遮罩）；点到别的弹窗不抢
                 if (t && typeof t.closest === 'function') {
                     const other = t.closest('.modal-container');
@@ -21570,13 +21587,80 @@ class BibleSearchPlugin extends Plugin {
         await this.saveSettings();
     }
 
+    // 当前标签页的内容区：出处识别弹窗 / 快速插入弹窗都是浮在标签页之上的派生窗口，
+    // 在里面点注 / 串上标时，注串弹窗以当前标签页为参照（铺满标签页，90% / 80% 按标签页算），
+    // 和直接在该标签页里点上标一致，而不是挤在浮层里。
+    notePopupActiveTabScope() {
+        const doc = (typeof document !== 'undefined') ? document : null;
+        if (!doc) return null;
+        try {
+            const ws = this.app && this.app.workspace;
+            let leaf = ws && ws.activeLeaf;
+            let activeView = null;
+            if (ws && typeof ws.getActiveViewOfType === 'function') {
+                try { activeView = ws.getActiveViewOfType(BIBLE_SEARCH_VIEW_TYPE); } catch (e) { /* 忽略 */ }
+            }
+            if (!leaf && activeView && activeView.leaf) leaf = activeView.leaf;
+            let el = leaf && (leaf.containerEl || (leaf.view && leaf.view.containerEl));
+            if (!el && activeView && activeView.containerEl) el = activeView.containerEl;
+            if (el && el.isConnected !== false) {
+                // Obsidian 的真实结构：.workspace-leaf > .workspace-leaf-content > 视图内容。
+                // 取内容区而不是外层 leaf：弹窗只遮当前标签页，不盖住标签头。
+                const content = (typeof el.querySelector === 'function')
+                    ? (el.querySelector('.workspace-leaf-content') || el) : el;
+                if (content && content.isConnected !== false) return content;
+            }
+        } catch (e) { /* 测试桩 / 非 Obsidian 环境忽略 */ }
+        return null;
+    }
+
     // 弹窗归属：只挂到「被点击的那个窗口」里。侧边栏与标签页各有自己的
     // .bible-search-container，投影 / 三旧一新 / 对照设置 / 经文浮窗同理。
+    // ⚠️ 关键：出处浮窗 / 快速插入弹窗本身是 body（全屏时是全屏元素）上的浮层，
+    // 若把注串弹窗挂进标签页内容区，会被这两个 z-index 更高的浮层整块盖住。
+    // 所以这类「浮层里点开」的情况改为与触发浮层同层挂载（body / 全屏元素），
+    // 再用触发窗口的矩形显式定位，视觉上仍以当前标签页为参照。
     notePopupScopeFor(sourceEl) {
         const doc = (typeof document !== 'undefined') ? document : null;
+        this._notePopupFloatMount = null;
+        this._notePopupAnchorEl = null;
         if (sourceEl && typeof sourceEl.closest === 'function') {
-            // 弹窗内部继续点开内容：沿用同一个容器，不另起一个浮层。
-            if (sourceEl.closest('.bible-note-popup-host')) return this._notePopupScope || (doc ? doc.body : null);
+            // 弹窗内部继续点开内容：沿用同一个容器与挂载层，不另起一个浮层。
+            if (sourceEl.closest('.bible-note-popup-host')) {
+                this._notePopupFloatMount = this._notePopupScopeFloatMount || null;
+                this._notePopupAnchorEl = this._notePopupScopeAnchorEl || null;
+                return this._notePopupScope || (doc ? doc.body : null);
+            }
+            const inProjection = sourceEl.closest('.bible-projection-fullscreen');
+            const inTooltip = sourceEl.closest('.bible-inline-tooltip-host');
+            const inModal = sourceEl.closest('.modal-container');
+            const inQuickInsert = inModal && typeof inModal.querySelector === 'function' &&
+                inModal.querySelector('.bible-quick-insert');
+            if (inTooltip || inQuickInsert) {
+                // 与触发浮层同层挂载，才能盖在出处弹窗 / Modal 之上；
+                // 投影里则挂进全屏元素（top layer），否则整块被全屏盖住。
+                this._notePopupFloatMount = doc ? (doc.fullscreenElement || doc.body) : null;
+                // 参照窗口优先取「打开出处弹窗的那个元素」所在的窗口；投影场景
+                // activeLeaf 可能不是投影标签，直接用它会把弹窗挂到别的标签而看不见。
+                let anchor = inProjection || null;
+                if (!anchor && inTooltip) {
+                    const shell = sourceEl.closest('.bible-inline-tooltip-host');
+                    const trigger = shell && shell._anchor;
+                    if (trigger && typeof trigger.closest === 'function') {
+                        anchor = trigger.closest(
+                            '.bible-projection-fullscreen, .bible-daily-view, .bible-search-container, ' +
+                            '.workspace-leaf-content'
+                        ) || null;
+                    }
+                }
+                if (!anchor) anchor = this.notePopupActiveTabScope();
+                this._notePopupAnchorEl = anchor;
+                this._notePopupScopeFloatMount = this._notePopupFloatMount;
+                this._notePopupScopeAnchorEl = anchor;
+                return anchor || (doc ? doc.body : null);
+            }
+            // 投影全屏（浏览器 top layer）里的直接点击仍挂在全屏层内部。
+            if (inProjection) return inProjection;
             const scope = sourceEl.closest(
                 '.bible-projection-fullscreen, .bible-compare-modal, .modal-container, ' +
                 '.bible-inline-tooltip-host, .bible-daily-view, .bible-search-container'
@@ -21661,9 +21745,43 @@ class BibleSearchPlugin extends Plugin {
             return el;
         };
         const host = make('div', 'bible-note-popup-host');
-        if (scopeEl && scopeEl !== doc.body && typeof scopeEl.appendChild === 'function') {
+        this._notePopupScopeClassAdded = false;
+        // 出处弹窗 / 快速插入弹窗里点开：挂到与触发浮层相同的顶层（body 或全屏元素），
+        // 而不是标签页内容区——后者被浮层的 z-index 盖住。用触发窗口的矩形定位，
+        // 视觉上仍铺满当前标签页，90% / 80% 也仍按该窗口计算。
+        if (this._notePopupFloatMount && typeof this._notePopupFloatMount.appendChild === 'function') {
+            host.classList.add('is-floating');
+            const anchor = this._notePopupAnchorEl;
+            if (anchor && typeof anchor.getBoundingClientRect === 'function') {
+                try {
+                    const r = anchor.getBoundingClientRect();
+                    if (r && isFinite(r.left) && isFinite(r.top) && r.width > 0 && r.height > 0) {
+                        host.style.left = r.left + 'px';
+                        host.style.top = r.top + 'px';
+                        host.style.width = r.width + 'px';
+                        host.style.height = r.height + 'px';
+                    }
+                } catch (e) { /* 测试桩 / 非浏览器环境忽略 */ }
+            }
+            this._notePopupScopeEl = null;
+            this._notePopupFloatMount.appendChild(host);
+        } else if (scopeEl && scopeEl !== doc.body && typeof scopeEl.appendChild === 'function') {
             host.classList.add('is-scoped');
-            if (scopeEl.classList) scopeEl.classList.add('bible-note-popup-scope');
+            // 只给「本身没有定位」的宿主补 position: relative。经文出处弹窗是
+            // position:fixed，Obsidian 的 Modal 容器也是绝对 / 固定定位；若强行加
+            // .bible-note-popup-scope（position:relative），原弹窗会被拉回文档流而消失，
+            // 注 / 串弹窗也跟着跑偏到看不见的地方。已有定位的容器本身就是定位上下文。
+            let needRelative = false;
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const pos = getComputedStyle(scopeEl).position;
+                    needRelative = !pos || pos === 'static';
+                } catch (e) { needRelative = false; }
+            }
+            if (needRelative && scopeEl.classList) {
+                scopeEl.classList.add('bible-note-popup-scope');
+                this._notePopupScopeClassAdded = true;
+            }
             this._notePopupScopeEl = scopeEl;
             scopeEl.appendChild(host);
         } else {
@@ -21829,7 +21947,10 @@ class BibleSearchPlugin extends Plugin {
         const host = this._notePopupHost;
         if (host && typeof host.remove === 'function') host.remove();
         const scopeEl = this._notePopupScopeEl;
-        if (scopeEl && scopeEl.classList) scopeEl.classList.remove('bible-note-popup-scope');
+        if (scopeEl && scopeEl.classList && this._notePopupScopeClassAdded) {
+            scopeEl.classList.remove('bible-note-popup-scope');
+        }
+        this._notePopupScopeClassAdded = false;
         this._notePopupScopeEl = null;
         this._notePopupScope = null;
         this._notePopupHost = null;
@@ -27545,6 +27666,7 @@ class BibleSearchPlugin extends Plugin {
         if (!t || typeof t.closest !== 'function') return;
         try {
             if (t.closest('.bible-inline-tooltip')) return;
+            if (t.closest('.bible-note-popup-host')) return;
             if (t.closest('.bible-inline-ref')) return;
             if (t.closest('.bible-note-ref-addr')) return;
             if (t.closest('.bible-tooltip-menu')) return;
