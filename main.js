@@ -1653,6 +1653,28 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.3': `## [6.4.3] - 2026-12-18
+
+### 新增
+- **点击注解 / 串珠上标改为弹窗显示**：对照页新增「点击标注用弹窗显示注解 / 串珠」开关（默认开启），点 \`¹ / ᵃ\` 即在弹窗里看对应注解或串珠；关闭后仍按原来的方式在经文下方展开。
+- **弹窗只出现在触发它的窗口**：侧边栏点的就挂在侧边栏，标签页、三旧一新、投影、经文浮窗同理；字号跟随所在窗口的经文，串珠里继续点开可逐层「← 返回」。
+
+### 改进
+- **投影弹窗跟随主题、不再透出经文**：蓝晶、浅黄等半透明框背景主题（含自定义主题的半透明 / 玻璃背景）改为叠一层不透明底色；切主题时弹窗颜色同步变化，开着弹窗也能按 \`T\` 换主题。
+- **弹窗尺寸按所在窗口计算**：最大宽度为所在窗口的 90%、最大高度为 80%，投影 / 三旧一新 / 侧边栏都适用。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
+    '6.4.2': `## [6.4.2] - 2026-12-15
+
+### 改进
+- **笔记里「；；…；；」的经文选择窗更好用**：去掉了「复制」按钮，原来的「插入」改成「确认」；按「确认」可选「插入经文」或「插入出处」，空格打开选项、回车直接插入经文。
+- **能直接插入经文出处**：例如所选经文的出处会写成「创四七7、10，来六1，西一28～29，弗四14」——章号用中文数字、节号用阿拉伯数字，连续节用「～」合并，同一章用顿号、不同章或不同卷用逗号。
+- **键盘操作更顺手**：按 \`Tab\` 在「全选 / 投影 / 取消 / 确认」间切换，\`← / →\` 上一页 / 下一页（翻页后焦点回到本页最顶上的经文），\`↑ / ↓\` 选择经文，\`回车\` 插入经文，\`Ctrl / ⌘ + 回车\` 插入出处；在投影或确认的选项弹框里，\`Tab\` 和 \`← / →\` 照样能切按钮、翻页。
+- **投影后退出回到原处**：在弹窗里选中经文投影时，弹窗会自动收起，笔记里的 \`；；关键字；；\` 保留不动；关闭投影后光标直接回到标记末尾，接着改或删都方便。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.1': `## [6.4.1] - 2026-12-15
 
 ### 新增
@@ -7195,6 +7217,17 @@ class BibleProjectionOverlay {
             const abbrOpen = typeof document.querySelector === 'function' &&
                 document.querySelector('.bible-abbr-suggestion.bible-abbr-open');
             if (abbrOpen && ae && ae.closest && ae.closest('.bible-search-input')) return false;
+            // 注 / 串弹窗开着时仍允许 T 切投影主题：弹窗挂在投影内部，颜色取自
+            // 祖先的 --bp-* 变量，换主题后弹窗会同步换色（不能按普通浮层整体让位）。
+            const notePopupInProjection = !!(this.overlay && typeof this.overlay.querySelector === 'function' &&
+                this.overlay.querySelector('.bible-note-popup-host'));
+            if (notePopupInProjection && (e.key === 't' || e.key === 'T') &&
+                !e.isComposing && e.keyCode !== 229) {
+                if (e.preventDefault) e.preventDefault();
+                if (e.stopPropagation) e.stopPropagation();
+                this.toggleTheme();
+                return true;
+            }
             const typingTarget = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
             // 投影是否「独占屏幕」：全屏覆盖层（含桌面全屏）为 true，标签页模式为 false。
             // 独占屏幕时按键全部归投影——iPad 等触屏设备上笔记处于编辑模式时，
@@ -7206,8 +7239,9 @@ class BibleProjectionOverlay {
             // 否则在投影独占屏幕的状态下打开这些界面打字，按键会被投影当成快捷键截走——
             // 与「打字时按 a 触发注解」属于同一类问题。本插件投影内部的输入框不受影响。
             const inFloatingUi = !!(ae && ae.closest &&
-                ae.closest('.modal-container, .suggestion-container, .prompt, .menu, .popover'));
-            if (inFloatingUi && !insideProjection) {
+                ae.closest('.modal-container, .suggestion-container, .prompt, .menu, .popover, .bible-note-popup-host'));
+            // 注解弹窗即使挂在全屏投影内部，也要让键盘归弹窗（Esc 由弹窗自己的捕获监听处理）
+            if (inFloatingUi && (!insideProjection || !!(ae && ae.closest && ae.closest('.bible-note-popup-host')))) {
                 // 只保留逃生通道：在本插件自己的浮层里按 Esc 退出输入态、焦点回到投影
                 if (typingTarget && e.key === 'Escape' &&
                     ae.closest('.bible-search-input, .bible-proj-search-box, .bible-inline-tooltip, .bible-tooltip-menu')) {
@@ -11208,7 +11242,7 @@ class BibleProjectionOverlay {
             panel.setAttribute('data-note-key', key);
             panel.style.display = 'block';
         };
-        plugin.renderTextWithMarkers(textDiv, content, nd.m, show);
+        plugin.renderTextWithMarkers(textDiv, content, nd.m, show, null, item);
         container.appendChild(panel);
     }
 
@@ -12836,6 +12870,19 @@ class BibleSearchView extends ItemView {
             await this.refreshNotesUI();
         });
 
+        // ===== 点击标注时的显示方式：弹窗（默认）或经文下方展开 =====
+        const popupBox = modal.createDiv({ cls: 'bible-compare-modal-notes bible-compare-modal-note-popup' });
+        const popupRow = popupBox.createDiv({ cls: 'bible-compare-modal-notes-row' });
+        popupRow.setAttribute('data-cmp-kb', 'n:popup');
+        const popupLabel = popupRow.createEl('label', { cls: 'bible-compare-modal-notes-label' });
+        const popupCb = popupLabel.createEl('input', { type: 'checkbox' });
+        popupCb.checked = this.plugin.settings.notesInPopup !== false;
+        popupCb.title = '开启后点击经文里的 ¹ ᵃ 标注，会在弹窗中显示注解 / 串珠；关闭则仍在经文下方展开';
+        popupLabel.createSpan({ text: '点击标注用弹窗显示注解 / 串珠' });
+        popupCb.addEventListener('change', async () => {
+            await this.plugin.setNotesInPopup(popupCb.checked);
+        });
+
         // ===== 主题 / 纲目 / 简介显示开关（与 G 键共用 settings）=====
         const contentBox = modal.createDiv({ cls: 'bible-compare-modal-notes bible-compare-modal-content' });
         const contentRow = contentBox.createDiv({ cls: 'bible-compare-modal-notes-row bible-compare-modal-content-row' });
@@ -13261,7 +13308,7 @@ class BibleSearchView extends ItemView {
     hasBlockingOverlay() {
         try {
             if (typeof document !== 'undefined' && document.querySelector &&
-                document.querySelector('.bible-inline-tooltip-host, .bible-compare-modal')) return true;
+                document.querySelector('.bible-inline-tooltip-host, .bible-compare-modal, .bible-note-popup-host')) return true;
             // 投影处于「独占全屏」才算遮挡主视图；检索分屏 / 标签页模式下主视图侧边栏可见可操作，
             // 不应被当成遮挡层拦掉键盘导航（否则 S 打开侧边栏后方向键 / Y / I / 空格都失灵）
             const proj = this.plugin && this.plugin.currentProjection;
@@ -13580,7 +13627,7 @@ class BibleSearchView extends ItemView {
                     } catch (err) { /* 忽略 */ }
                 }
             }
-            if (t && t.closest && t.closest('.bible-inline-tooltip-host, .bible-inline-tooltip, .bible-projection-fullscreen, .bible-popup-menu, .modal-container')) return;
+            if (t && t.closest && t.closest('.bible-inline-tooltip-host, .bible-inline-tooltip, .bible-note-popup-host, .bible-projection-fullscreen, .bible-popup-menu, .modal-container')) return;
             if (self.hasBlockingOverlay()) return;
             const key = e.key;
             const lower = typeof key === 'string' ? key.toLowerCase() : '';
@@ -14052,7 +14099,7 @@ class BibleSearchView extends ItemView {
         // 表单控件与按钮：点选、拖动滑块、输入都不应触发翻页
         if (target.closest('input, textarea, select, button, label, [contenteditable="true"]')) return true;
         // 各类浮层内不翻页
-        if (target.closest('.bible-inline-tooltip-host, .bible-inline-tooltip, .bible-projection-fullscreen, .bible-popup-menu, .menu, .suggestion-container, .modal-container')) return true;
+        if (target.closest('.bible-inline-tooltip-host, .bible-inline-tooltip, .bible-note-popup-host, .bible-projection-fullscreen, .bible-popup-menu, .menu, .suggestion-container, .modal-container')) return true;
         // 内容自身可横向滚动时，把横滑让给该容器
         let node = target;
         while (node && node !== this.container) {
@@ -15404,7 +15451,7 @@ class BibleSearchView extends ItemView {
             } else if (nd && nd.m && nd.m.length) {
                 this.plugin.renderTextWithMarkers(contentEl, displayText, nd.m, (kind, label) => {
                     this.toggleVerseNotePanel(card, item, nd, kind, label, 'search');
-                }, item.type === 'verse' ? this.keywords : null);
+                }, item.type === 'verse' ? this.keywords : null, item);
             } else if (this.keywords.length > 0 && item.type === 'verse') {
                 this.highlightKeywords(contentEl, displayText, this.keywords);
             } else {
@@ -16734,7 +16781,7 @@ class BibleSearchView extends ItemView {
             if (nd && nd.m && nd.m.length) {
                 this.plugin.renderTextWithMarkers(textEl, item.content, nd.m, (kind, label) => {
                     this.toggleVerseNotePanel(card, item, nd, kind, label, 'reader');
-                });
+                }, null, item);
                 // 命中高亮：检索注解正文时给经文打底
                 if (this._noteHitKey && this._noteHitKey === (item.bookId + '-' + item.chapter + '-' + item.verse)) {
                     textEl.addClass('bible-note-hit');
@@ -18480,7 +18527,7 @@ class BibleDailyView extends ItemView {
         if (nd && nd.m && nd.m.length) {
             this.plugin.renderTextWithMarkers(textEl, item.content, nd.m, (kind, label) => {
                 this.toggleNotePanel(body, item, nd, kind, label);
-            });
+            }, null, item);
         } else {
             textEl.setText(item.content);
         }
@@ -20394,6 +20441,7 @@ class BibleSearchPlugin extends Plugin {
         try { if (this._audioPlayer) this._audioPlayer.destroy(); } catch (e) { /* 忽略 */ }
         this._audioPlayer = null;
         this._audioButton = null;
+        try { this.closeNotePopup(); } catch (e) { /* 忽略 */ }
         // ③′ 第三重保险：主动注销本插件的视图类型。Obsidian 的 registerView 清理回调
         //    排在卸载链较靠后的位置，一旦前面某个回调抛错就会被跳过；这里再兜一次，
         //    unregisterView 幂等（内部先判 hasOwnProperty 再 delete），重复调用无害。
@@ -20497,7 +20545,7 @@ class BibleSearchPlugin extends Plugin {
             const cleanupDom = () => {
                 try {
                     if (!stillUnloadedInstance()) return;
-                    const sel = '.bible-projection-fullscreen, .bible-inline-tooltip, ' +
+                    const sel = '.bible-projection-fullscreen, .bible-inline-tooltip, .bible-note-popup-host, ' +
                         '.bible-abbr-suggestion, .bible-overlay-backdrop, .bible-compare-modal, ' +
                         '.bible-popup-menu, .bible-tooltip-menu, .bible-proj-inline-notice';
                     for (const d of docs) {
@@ -20550,6 +20598,8 @@ class BibleSearchPlugin extends Plugin {
             keyboardNavigation: true,
             // 恢复本注解 / 串珠
             showNotes: true,
+            // 点击经文里的 ¹ ᵃ 标注时，用弹窗显示对应的注解 / 串珠；关闭则在经文下方展开
+            notesInPopup: true,
             searchIncludeNotes: true,
             // 主题 / 纲目 / 简介全局显示：G 键与对照页的三项勾选共用，默认全开
             showThemes: true,
@@ -21509,6 +21559,296 @@ class BibleSearchPlugin extends Plugin {
         await this.refreshNotesViews();
     }
 
+    // 对照页「点击标注用弹窗显示注解 / 串珠」：默认开启，老配置缺字段时也按开启处理
+    notesInPopupEnabled() {
+        return !!(this.settings && this.settings.notesInPopup !== false);
+    }
+
+    async setNotesInPopup(on) {
+        this.settings.notesInPopup = !!on;
+        if (!on) this.closeNotePopup();
+        await this.saveSettings();
+    }
+
+    // 弹窗归属：只挂到「被点击的那个窗口」里。侧边栏与标签页各有自己的
+    // .bible-search-container，投影 / 三旧一新 / 对照设置 / 经文浮窗同理。
+    notePopupScopeFor(sourceEl) {
+        const doc = (typeof document !== 'undefined') ? document : null;
+        if (sourceEl && typeof sourceEl.closest === 'function') {
+            // 弹窗内部继续点开内容：沿用同一个容器，不另起一个浮层。
+            if (sourceEl.closest('.bible-note-popup-host')) return this._notePopupScope || (doc ? doc.body : null);
+            const scope = sourceEl.closest(
+                '.bible-projection-fullscreen, .bible-compare-modal, .modal-container, ' +
+                '.bible-inline-tooltip-host, .bible-daily-view, .bible-search-container'
+            );
+            if (scope) return scope;
+        }
+        return doc ? doc.body : null;
+    }
+
+    // 字号跟随点击处经文正文：检索 / 阅读用 --bible-result-font-size，
+    // 三旧一新用 --daily-font-size，投影用当前投影字号；取计算样式最省事也最准。
+    notePopupFontPxFrom(sourceEl) {
+        if (this._notePopupFontPx && sourceEl && typeof sourceEl.closest === 'function' &&
+            sourceEl.closest('.bible-note-popup-host')) return this._notePopupFontPx;
+        if (sourceEl && typeof getComputedStyle === 'function') {
+            try {
+                const px = parseFloat(getComputedStyle(sourceEl).fontSize);
+                if (px > 0 && isFinite(px)) return px;
+            } catch (e) { /* 测试桩 / 非浏览器环境忽略 */ }
+        }
+        return 0;
+    }
+
+    // 点击经文里的 ¹ ᵃ 标注时，在所属窗口内显示对应的那条注解 / 串珠。
+    // 同一个窗口里继续点开（如串珠经文里的上标）会复用弹窗并压入历史，可「← 返回」。
+    // 开关关闭 / 数据缺失时返回 false，renderTextWithMarkers 再回退到经文下方展开。
+    openNotePopup(item, kind, label, sourceEl, fontPx) {
+        if (!this.notesInPopupEnabled() || !item || !this.settings.showNotes || !this.notesData) return false;
+        const doc = (typeof document !== 'undefined') ? document : null;
+        if (!doc || !doc.createElement) return false;
+        const state = {
+            item, kind, label,
+            fontPx: fontPx || this.notePopupFontPxFrom(sourceEl) || 0,
+            versionKey: item.versionKey || ''
+        };
+        if (!this.notePopupHasContent(state)) return false;
+
+        const scopeEl = this.notePopupScopeFor(sourceEl);
+        const reuse = !!(this._notePopupHost && this._notePopupHost.isConnected !== false &&
+            scopeEl && scopeEl === this._notePopupScope);
+        if (reuse) {
+            if (this._notePopupCurrent) this._notePopupHistory.push(this._notePopupCurrent);
+        } else {
+            this.closeNotePopup();
+            this.createNotePopupShell(doc, scopeEl);
+        }
+        this._notePopupCurrent = state;
+        this.applyNotePopupFont(state);
+        this.renderNotePopupContent(state);
+        this.updateNotePopupBackButton();
+        return true;
+    }
+
+    notePopupHasContent(state) {
+        if (!state || !state.item) return false;
+        const nd = this.getVerseNotes(state.item.bookId, state.item.chapter, state.item.verse, state.item.part);
+        if (!nd) return false;
+        const list = (state.kind === 'n' ? (nd.n || []) : (nd.r || [])).filter(x => x[0] === state.label);
+        return list.length > 0;
+    }
+
+    applyNotePopupFont(state) {
+        const body = this._notePopupBody;
+        if (!body || !body.style) return;
+        const px = state && state.fontPx;
+        this._notePopupFontPx = px || 0;
+        if (!px) return;
+        if (typeof body.style.setProperty === 'function') {
+            body.style.setProperty('--bible-note-popup-font-size', px + 'px');
+        }
+        body.style.fontSize = px + 'px';
+        if (this._notePopupDialog && this._notePopupDialog.classList) {
+            this._notePopupDialog.classList.toggle('is-large', px >= 24);
+        }
+    }
+
+    createNotePopupShell(doc, scopeEl) {
+        const make = (tag, cls, text) => {
+            const el = doc.createElement(tag);
+            if (cls) el.className = cls;
+            if (text != null) el.textContent = String(text);
+            return el;
+        };
+        const host = make('div', 'bible-note-popup-host');
+        if (scopeEl && scopeEl !== doc.body && typeof scopeEl.appendChild === 'function') {
+            host.classList.add('is-scoped');
+            if (scopeEl.classList) scopeEl.classList.add('bible-note-popup-scope');
+            this._notePopupScopeEl = scopeEl;
+            scopeEl.appendChild(host);
+        } else {
+            doc.body.appendChild(host);
+        }
+        this._notePopupScope = scopeEl || doc.body;
+
+        const backdrop = make('div', 'bible-note-popup-backdrop');
+        const dialog = make('div', 'bible-note-popup');
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('tabindex', '-1');
+
+        const head = make('div', 'bible-note-popup-head');
+        const backBtn = make('button', 'bible-note-popup-back', '← 返回');
+        backBtn.title = '返回上一个弹窗内容';
+        backBtn.style.display = 'none';
+        backBtn.addEventListener('click', (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (e && e.stopPropagation) e.stopPropagation();
+            this.notePopupBack();
+        });
+        head.appendChild(backBtn);
+        const refEl = make('span', 'bible-note-popup-ref', '');
+        const kindEl = make('span', 'bible-note-popup-kind', '');
+        head.appendChild(refEl);
+        head.appendChild(kindEl);
+        const closeBtn = make('button', 'bible-note-popup-close', '✕');
+        closeBtn.title = '关闭（Esc）';
+        closeBtn.addEventListener('click', (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            if (e && e.stopPropagation) e.stopPropagation();
+            this.closeNotePopup();
+        });
+        head.appendChild(closeBtn);
+
+        const body = make('div', 'bible-note-popup-body');
+        dialog.appendChild(head);
+        dialog.appendChild(body);
+        host.appendChild(backdrop);
+        host.appendChild(dialog);
+        backdrop.addEventListener('click', () => this.closeNotePopup());
+        dialog.addEventListener('click', (e) => { if (e && e.stopPropagation) e.stopPropagation(); });
+        host.addEventListener('pointerdown', (e) => { if (e && e.stopPropagation) e.stopPropagation(); });
+
+        this._notePopupMake = make;
+        this._notePopupHost = host;
+        this._notePopupDialog = dialog;
+        this._notePopupBody = body;
+        this._notePopupRefEl = refEl;
+        this._notePopupKindEl = kindEl;
+        this._notePopupBackBtn = backBtn;
+        this._notePopupHistory = [];
+        this._notePopupCurrent = null;
+        this._notePopupFontPx = 0;
+        this._notePopupKeyHandler = (e) => {
+            if (!e || e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+            this.closeNotePopup();
+            if (e.preventDefault) e.preventDefault();
+            if (e.stopPropagation) e.stopPropagation();
+        };
+        doc.addEventListener('keydown', this._notePopupKeyHandler, true);
+        try { if (typeof closeBtn.focus === 'function') closeBtn.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+    }
+
+    renderNotePopupContent(state) {
+        const body = this._notePopupBody;
+        if (!body) return;
+        const make = this._notePopupMake;
+        if (!make) return;
+        while (body.firstChild) body.removeChild(body.firstChild);
+        const item = state.item;
+        const book = BIBLE_BOOKS.find(b => b.id === item.bookId);
+        const refText = (item.bookShortName || (book ? book.shortName : '')) +
+            (item.chapter || '') + ':' + (item.verse || '') + (item.part || '');
+        if (this._notePopupRefEl) this._notePopupRefEl.textContent = refText;
+        if (this._notePopupKindEl) {
+            this._notePopupKindEl.className = 'bible-note-popup-kind ' +
+                (state.kind === 'n' ? 'bible-note-popup-kind-note' : 'bible-note-popup-kind-ref');
+            this._notePopupKindEl.textContent = state.kind === 'n'
+                ? '注解 ' + state.label : '串珠 ' + state.label;
+        }
+        const nd = this.getVerseNotes(item.bookId, item.chapter, item.verse, item.part);
+        const list = nd ? (state.kind === 'n' ? (nd.n || []) : (nd.r || [])).filter(x => x[0] === state.label) : [];
+        if (!list.length) {
+            body.appendChild(make('div', 'bible-note-popup-empty', '没有找到对应的内容'));
+            return;
+        }
+        const ctx = { bookId: item.bookId, chapter: item.chapter };
+        if (state.kind === 'n') {
+            for (const n of list) {
+                const row = make('div', 'bible-note-item');
+                const content = make('div', 'bible-note-content');
+                content.appendChild(make('span', 'bible-note-label bible-note-label-note', '注' + n[0]));
+                appendNoteBody(content, n[1], this, ctx);
+                row.appendChild(content);
+                body.appendChild(row);
+            }
+        } else {
+            let pk = state.versionKey || '';
+            if (!pk && typeof this.getPrimaryVersionKey === 'function') pk = this.getPrimaryVersionKey();
+            for (const r of list) {
+                const row = make('div', 'bible-note-item bible-note-item-ref');
+                const content = make('div', 'bible-note-content');
+                const headRow = make('div', 'bible-note-ref-head');
+                headRow.appendChild(make('span', 'bible-note-label bible-note-label-ref', '串' + r[0]));
+                headRow.appendChild(make('span', 'bible-note-refs', r[1]));
+                content.appendChild(headRow);
+                let verses = [];
+                try {
+                    verses = (typeof this.getChainReferencedVerses === 'function')
+                        ? (this.getChainReferencedVerses(r, pk) || []) : [];
+                } catch (e) { verses = []; }
+                for (const v of verses) {
+                    const vr = make('div', 'bible-note-ref-verse');
+                    const addrText = (v.bookShortName || '') + v.chapter + ':' + v.verse + (v.part || '');
+                    const addr = make('span', 'bible-note-ref-addr', addrText);
+                    addr.title = '点击在弹窗中查看该节，双击跳转到圣经阅读页';
+                    const match = {
+                        bookId: v.bookId,
+                        bookShortName: v.bookShortName,
+                        allRefs: [{ chapter: v.chapter, verse: v.verse, verseEnd: null, suffix: null, endChapter: null, endVerse: null }]
+                    };
+                    addr.addEventListener('click', (e) => {
+                        if (e && e.preventDefault) e.preventDefault();
+                        if (e && e.stopPropagation) e.stopPropagation();
+                        if (e && e.detail > 1) return;
+                        if (typeof this.toggleTooltipFromElement === 'function') this.toggleTooltipFromElement(addr, match);
+                    });
+                    addr.addEventListener('dblclick', (e) => {
+                        if (e && e.preventDefault) e.preventDefault();
+                        if (e && e.stopPropagation) e.stopPropagation();
+                        if (typeof this.jumpToBibleReader === 'function') this.jumpToBibleReader(match);
+                    });
+                    vr.appendChild(addr);
+                    const vt = make('span', 'bible-note-ref-text');
+                    this.renderVerseTextWithMarkers(vt, v, null);
+                    vr.appendChild(vt);
+                    content.appendChild(vr);
+                }
+                row.appendChild(content);
+                body.appendChild(row);
+            }
+        }
+    }
+
+    updateNotePopupBackButton() {
+        const btn = this._notePopupBackBtn;
+        if (!btn || !btn.style) return;
+        btn.style.display = (this._notePopupHistory && this._notePopupHistory.length) ? '' : 'none';
+    }
+
+    notePopupBack() {
+        const prev = this._notePopupHistory && this._notePopupHistory.pop();
+        if (!prev) return;
+        this._notePopupCurrent = prev;
+        this.applyNotePopupFont(prev);
+        this.renderNotePopupContent(prev);
+        this.updateNotePopupBackButton();
+    }
+
+    closeNotePopup() {
+        const host = this._notePopupHost;
+        if (host && typeof host.remove === 'function') host.remove();
+        const scopeEl = this._notePopupScopeEl;
+        if (scopeEl && scopeEl.classList) scopeEl.classList.remove('bible-note-popup-scope');
+        this._notePopupScopeEl = null;
+        this._notePopupScope = null;
+        this._notePopupHost = null;
+        this._notePopupDialog = null;
+        this._notePopupBody = null;
+        this._notePopupRefEl = null;
+        this._notePopupKindEl = null;
+        this._notePopupBackBtn = null;
+        this._notePopupMake = null;
+        this._notePopupHistory = [];
+        this._notePopupCurrent = null;
+        this._notePopupFontPx = 0;
+        const doc = (typeof document !== 'undefined') ? document : null;
+        if (doc && this._notePopupKeyHandler && typeof doc.removeEventListener === 'function') {
+            try { doc.removeEventListener('keydown', this._notePopupKeyHandler, true); } catch (e) { /* 忽略 */ }
+        }
+        this._notePopupKeyHandler = null;
+    }
+
     // ===== 主题 / 纲目 / 简介：G 键与对照页勾选共用的全局开关 =====
     contentTypeVisible(type) {
         return isContentTypeVisible(this.settings, type);
@@ -22428,7 +22768,15 @@ class BibleSearchPlugin extends Plugin {
 
     // 把经文按锚点切开，在标记处插入上标元素
     // markers: [[ci, kind('n'|'r'), label, anchor]]；keywords 可选，用于同时高亮检索关键词
-    renderTextWithMarkers(container, text, markers, onMarkerClick, keywords) {
+    // popupItem：传入所属经文条目时，若对照页开了「点击标注用弹窗显示」，点击先走弹窗；
+    // 弹窗无法打开（数据缺失 / 开关关闭）再回退到调用方原来的 onMarkerClick。
+    renderTextWithMarkers(container, text, markers, onMarkerClick, keywords, popupItem) {
+        const markerClick = (kind, label) => {
+            // container 决定弹窗挂到哪个窗口，也决定弹窗正文跟随哪里的字号。
+            if (popupItem && this.notesInPopupEnabled() &&
+                this.openNotePopup(popupItem, kind, label, container)) return;
+            if (onMarkerClick) onMarkerClick(kind, label);
+        };
         if (!markers || !markers.length) {
             if (keywords && keywords.length) {
                 container.empty();
@@ -22482,11 +22830,11 @@ class BibleSearchPlugin extends Plugin {
             sup.setAttribute('data-kind', kind);
             sup.setAttribute('data-label', label);
             sup.title = kind === 'n' ? ('注 ' + label) : ('串珠 ' + label);
-            if (onMarkerClick) {
+            if (onMarkerClick || popupItem) {
                 sup.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    onMarkerClick(kind, label);
+                    markerClick(kind, label);
                 });
             }
             frag.appendChild(sup);
@@ -22511,7 +22859,7 @@ class BibleSearchPlugin extends Plugin {
             this.appendHighlighted(container, content, keywords);
             return;
         }
-        this.renderTextWithMarkers(container, content, nd.m, onMarkerClick, keywords);
+        this.renderTextWithMarkers(container, content, nd.m, onMarkerClick, keywords, item);
     }
 
     // 把一段文本（注解正文）里出现的经文出处识别出来，渲染成可点击的引用：
@@ -26601,6 +26949,14 @@ class BibleSearchPlugin extends Plugin {
                         verseNotePanel.setAttribute('data-note-key', key);
                         verseNotePanel.style.display = 'block';
                         openedNotePanel = verseNotePanel;
+                    }, null, {
+                        bookId: rowBookId,
+                        bookShortName: rowBookShort,
+                        chapter: v.chapter,
+                        verse: v.verse,
+                        part: v.item.part || '',
+                        versionKey: v.item.versionKey || '',
+                        type: 'verse'
                     });
                 } else {
                     textEl.setText(v.item.content);

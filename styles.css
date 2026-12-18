@@ -3907,6 +3907,17 @@ button.bible-notes-toggle-btn,
 .bible-compare-modal-content-row .bible-compare-modal-notes-label {
     flex: 0 0 auto;
 }
+/* 对照页「点击标注用弹窗显示注解 / 串珠」开关 */
+.bible-compare-modal-note-popup {
+    padding: 8px 10px;
+}
+.bible-compare-modal-note-popup .bible-compare-modal-notes-row {
+    margin-bottom: 0;
+}
+.bible-compare-modal-note-popup .bible-compare-modal-notes-label {
+    font-size: 12px;
+    line-height: 1.4;
+}
 /* 经文弹窗工具条里开关打开的高亮 */
 .bible-inline-tooltip-btn.active {
     color: var(--text-accent);
@@ -8017,5 +8028,212 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     font-size: 11px;
 }
 .bible-inline-tooltip-pager-info { white-space: nowrap; }
+
+/* ===== 点击注 / 串上标后的弹窗 ===== */
+/* 默认挂在 body；有明确来源窗口时挂在对应视图内部，只遮住那个窗口 */
+.bible-note-popup-scope {
+    position: relative;
+}
+.bible-note-popup-host {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* 弹窗尺寸按所在窗口算：不留内边距，90% / 80% 就是窗口本身的百分比 */
+    padding: 0;
+    box-sizing: border-box;
+    font-family: var(--font-interface);
+}
+.bible-note-popup-host.is-scoped {
+    position: absolute;
+    padding: 0;
+}
+.bible-note-popup-host.is-scoped .bible-note-popup {
+    width: min(680px, 90%);
+    max-height: 80%;
+}
+.bible-note-popup.is-large {
+    width: min(920px, 90%);
+}
+.bible-note-popup-host.is-scoped .bible-note-popup.is-large {
+    width: min(920px, 90%);
+}
+.bible-note-popup-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+}
+.bible-note-popup {
+    --bible-keyword-color: #ff6b6b;
+    --bible-keyword-bg: rgba(255, 107, 107, 0.16);
+    position: relative;
+    /* 尺寸上限按「所在窗口」算：宿主铺满该窗口，这里用百分比即窗口的 90% / 80% */
+    width: min(680px, 90%);
+    max-width: 90%;
+    max-height: 80%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--text-normal);
+    background: var(--background-primary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.bible-note-popup-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+}
+.bible-note-popup-ref {
+    flex: 1 1 auto;
+    font-weight: 600;
+    color: var(--text-accent);
+}
+.bible-note-popup-kind {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 12px;
+    background: var(--background-modifier-hover);
+}
+.bible-note-popup-kind-note { color: var(--text-accent); }
+.bible-note-popup-kind-ref { color: var(--text-muted); }
+.bible-note-popup-back {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    color: var(--text-muted);
+    background: transparent;
+    cursor: pointer;
+}
+.bible-note-popup-back:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+.bible-note-popup-close {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    color: var(--text-muted);
+    background: transparent;
+    cursor: pointer;
+}
+.bible-note-popup-close:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+.bible-note-popup-body {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 14px 16px 18px;
+    line-height: 1.75;
+    user-select: text;
+    -webkit-user-select: text;
+}
+.bible-note-popup .bible-note-item { margin: 0 0 12px; }
+.bible-note-popup .bible-note-content { font-size: var(--bible-note-popup-font-size, var(--bible-result-font-size, 14px)); }
+.bible-note-popup .bible-note-para { margin: 0 0 0.7em; text-align: justify; }
+.bible-note-popup .bible-note-para:last-child { margin-bottom: 0; }
+.bible-note-popup .bible-note-ref-verse { align-items: baseline; }
+.bible-note-popup .bible-note-ref-text { line-height: 1.7; }
+.bible-note-popup .bible-keyword {
+    color: var(--bible-keyword-color);
+    background: var(--bible-keyword-bg);
+    border-radius: 2px;
+    padding: 0 1px;
+}
+
+/* 投影内的注 / 串弹窗：颜色一律取投影覆盖层的 --bp-* 变量。
+   弹窗挂在覆盖层内部，T / 主题菜单切换时只需换覆盖层类名或内联变量，
+   这里无需 JS 重建就能跟着变；内置七套与自定义主题同样生效。 */
+.bible-projection-fullscreen .bible-note-popup-host {
+    font-family: inherit;
+}
+.bible-projection-fullscreen .bible-note-popup-backdrop {
+    background: rgba(0, 0, 0, 0.62);
+}
+.bible-projection-fullscreen .bible-note-popup {
+    --bible-keyword-color: var(--bp-note-strong, var(--bp-note-fg, var(--bp-accent)));
+    --bible-keyword-bg: var(--bp-note-bg, var(--bp-panel-bg, transparent));
+    color: var(--bp-menu-fg, var(--bp-fg));
+    /* --bp-box-bg 在蓝晶 / 浅黄等主题里是 rgba(...,0.08)，单层会透出底下经文。
+       下面两层背景：先铺不透明主题底色，再叠主题框色；即使主题 / 自定义主题
+       把框背景设成半透明或玻璃效果，弹窗正文也绝不会与投影内容重叠。 */
+    background-color: var(--bp-bg, #211d38);
+    background-image:
+        linear-gradient(var(--bp-box-bg, transparent), var(--bp-box-bg, transparent)),
+        linear-gradient(var(--bp-bg, #211d38), var(--bp-bg, #211d38));
+    border-color: var(--bp-box-border, var(--bp-menu-border, rgba(255, 255, 255, 0.16)));
+    box-shadow: 0 18px 54px rgba(0, 0, 0, 0.55);
+}
+.bible-projection-fullscreen .bible-note-popup-head {
+    background: var(--bp-bar-bg, rgba(0, 0, 0, 0.2));
+    border-bottom-color: var(--bp-bar-border, rgba(255, 255, 255, 0.1));
+}
+.bible-projection-fullscreen .bible-note-popup-ref {
+    color: var(--bp-accent, var(--bp-menu-fg, var(--bp-fg)));
+}
+.bible-projection-fullscreen .bible-note-popup-kind {
+    color: var(--bp-menu-fg, var(--bp-fg));
+    background: var(--bp-btn-bg, var(--bp-panel-bg, transparent));
+}
+.bible-projection-fullscreen .bible-note-popup-kind-note {
+    color: var(--bp-custom-note-fg, var(--bp-note-strong, var(--bp-note-fg, var(--bp-accent))));
+}
+.bible-projection-fullscreen .bible-note-popup-kind-ref {
+    color: var(--bp-chain-fg, var(--bp-ref));
+}
+.bible-projection-fullscreen .bible-note-popup-back,
+.bible-projection-fullscreen .bible-note-popup-close {
+    color: var(--bp-menu-fg, var(--bp-fg));
+    background: var(--bp-btn-bg, var(--bp-panel-bg, transparent));
+    border-color: var(--bp-menu-border, var(--bp-btn-border, rgba(255, 255, 255, 0.3)));
+}
+.bible-projection-fullscreen .bible-note-popup-back:hover,
+.bible-projection-fullscreen .bible-note-popup-close:hover {
+    color: var(--bp-menu-fg, var(--bp-fg));
+    background: var(--bp-menu-hover, rgba(255, 255, 255, 0.1));
+}
+.bible-projection-fullscreen .bible-note-popup-body {
+    color: var(--bp-menu-fg, var(--bp-fg));
+}
+.bible-projection-fullscreen .bible-note-popup .bible-note-text {
+    color: var(--bp-menu-fg, var(--bp-fg));
+}
+.bible-projection-fullscreen .bible-note-popup .bible-note-label-note {
+    color: var(--bp-custom-note-fg, var(--bp-note-strong, var(--bp-note-fg, var(--bp-accent))));
+    background: var(--bp-custom-note-bg, var(--bp-note-bg, var(--bp-panel-bg, transparent)));
+}
+.bible-projection-fullscreen .bible-note-popup .bible-note-label-ref {
+    color: var(--bp-chain-fg, var(--bp-ref));
+    background: var(--bp-chain-bg, var(--bp-panel-bg, transparent));
+}
+.bible-projection-fullscreen .bible-note-popup .bible-note-refs,
+.bible-projection-fullscreen .bible-note-popup .bible-note-ref-text {
+    color: var(--bp-ref, var(--bp-menu-fg, var(--bp-fg)));
+}
+.bible-projection-fullscreen .bible-note-popup .bible-note-ref-addr {
+    color: var(--bp-mark-fg, var(--bp-accent, var(--bp-fg)));
+}
+.bible-projection-fullscreen .bible-note-popup sup.bible-note-mark {
+    color: var(--bp-mark-fg, var(--bp-accent, var(--bp-fg)));
+    background: var(--bp-mark-bg, var(--bp-btn-bg, transparent));
+}
+.bible-projection-fullscreen .bible-note-popup-body::-webkit-scrollbar-thumb {
+    background: var(--bp-scroll-thumb, rgba(255, 255, 255, 0.45));
+}
+.bible-projection-fullscreen .bible-note-popup-body::-webkit-scrollbar-thumb:hover {
+    background: var(--bp-scroll-thumb-hover, rgba(255, 255, 255, 0.68));
+}
+.bible-projection-fullscreen .bible-note-popup-body::-webkit-scrollbar-track {
+    background: var(--bp-scroll-track, rgba(255, 255, 255, 0.08));
+}
+/* 亮色投影里主题金字 / 淡紫字都偏浅，标题出处改用菜单标题色保证可读 */
+.bible-projection-fullscreen.light-mode .bible-note-popup-ref {
+    color: var(--bp-menu-title, #7a7495);
+}
 
 /* （注：内容由AI生成） */
