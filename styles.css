@@ -8078,7 +8078,8 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 .bible-note-popup-backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    /* 不压暗背景：弹窗自身已有不透明底色，遮罩只保留「点外部关闭」的命中区域 */
+    background: transparent;
 }
 .bible-note-popup {
     --bible-keyword-color: #ff6b6b;
@@ -8168,7 +8169,7 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     font-family: inherit;
 }
 .bible-projection-fullscreen .bible-note-popup-backdrop {
-    background: rgba(0, 0, 0, 0.62);
+    background: transparent;
 }
 .bible-projection-fullscreen .bible-note-popup {
     --bible-keyword-color: var(--bp-note-strong, var(--bp-note-fg, var(--bp-accent)));

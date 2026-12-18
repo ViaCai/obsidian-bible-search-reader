@@ -1653,6 +1653,19 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.5': `## [6.4.5] - 2026-12-18
+
+### 修复
+- **多层弹窗交替打开时，关闭顺序跟着层级走**：「注解弹窗 → 出处识别弹窗 → 注解弹窗 → 再点出处」这样一层层点开后，点下层被遮住的注解弹窗，上层出处弹窗会关掉；点弹窗外的空白也是先关最上层的出处弹窗，不会再出现「被遮住的注解弹窗先消失、上面的出处弹窗还在」。
+- **点下层注解弹窗的透明遮罩不会连关两层**：只关最上层的出处弹窗，被遮住的注解弹窗保留；串珠出处等要继续压新层的入口照常工作。
+- **注解弹窗出现时背景不再变黑**：遮罩改为透明，只保留「点外部关闭」的命中区。
+
+### 本版同时包含 6.4.4 的修复（从更早版本直接升级也能用）
+- **出处识别弹窗 / 快速插入弹窗里点注 / 串上标**：原先点击会把当前弹窗关掉、注串弹窗又出不来；现在注串弹窗会以当前标签页为参照正常打开，并盖在出处弹窗 / 快速插入弹窗之上，不再被挡住。
+- **投影里从出处弹窗点注 / 串**：原先不显示注串弹窗，现在能正常显示。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.4': `## [6.4.4] - 2026-12-18
 
 ### 修复
@@ -21614,6 +21627,20 @@ class BibleSearchPlugin extends Plugin {
         return null;
     }
 
+    // 浮层置顶：出处识别弹窗与注解 / 串珠弹窗共用一条递增 z-index 序列。
+    // 只要某个浮层被新打开或更新（压新层 / 钻取 / 返回），就把它抬到最前，
+    // 避免「注解弹窗 → 出处弹窗 → 注解弹窗 → 出处弹窗」这类链条里后开的被先开的盖住。
+    // CSS 里的固定 10000 / 10050 仅作兜底，统一由这里的行内 z-index 覆盖。
+    bringFloatingToFront(el) {
+        if (!el || !el.style) return;
+        if (typeof this._floatingZSeq !== 'number' || this._floatingZSeq < 10100) this._floatingZSeq = 10100;
+        this._floatingZSeq += 1;
+        // 同时记在元素上：判定「点到的浮层是不是最上层」时直接比这个序号，
+        // 不必依赖 getComputedStyle（浮层可能挂在 body / 全屏层等不同容器）。
+        el._floatingZ = this._floatingZSeq;
+        el.style.zIndex = String(this._floatingZSeq);
+    }
+
     // 弹窗归属：只挂到「被点击的那个窗口」里。侧边栏与标签页各有自己的
     // .bible-search-container，投影 / 三旧一新 / 对照设置 / 经文浮窗同理。
     // ⚠️ 关键：出处浮窗 / 快速插入弹窗本身是 body（全屏时是全屏元素）上的浮层，
@@ -21631,6 +21658,10 @@ class BibleSearchPlugin extends Plugin {
                 this._notePopupAnchorEl = this._notePopupScopeAnchorEl || null;
                 return this._notePopupScope || (doc ? doc.body : null);
             }
+            // 新会话：清掉上一次会话记录的挂载层 / 锚点，避免浮层状态残留到
+            // 这次的普通点击（例如先出处弹窗开过，再在三旧一新里直接点上标）。
+            this._notePopupScopeFloatMount = null;
+            this._notePopupScopeAnchorEl = null;
             const inProjection = sourceEl.closest('.bible-projection-fullscreen');
             const inTooltip = sourceEl.closest('.bible-inline-tooltip-host');
             const inModal = sourceEl.closest('.modal-container');
@@ -21699,8 +21730,12 @@ class BibleSearchPlugin extends Plugin {
         if (!this.notePopupHasContent(state)) return false;
 
         const scopeEl = this.notePopupScopeFor(sourceEl);
+        // 挂载层也必须一致才能复用：从出处弹窗 / 快速插入弹窗里点开时，即便参照的
+        // 窗口（scopeEl）与旧弹窗相同，也要新建挂 body / 全屏层的 is-floating 弹窗，
+        // 否则会复用旧的低层弹窗、被 z-index 更高的出处弹窗盖住（如 三旧一新弹窗 → 出处 → 再点注解）。
+        const sameMount = !!(this._notePopupHost && this._notePopupFloating === !!this._notePopupFloatMount);
         const reuse = !!(this._notePopupHost && this._notePopupHost.isConnected !== false &&
-            scopeEl && scopeEl === this._notePopupScope);
+            scopeEl && scopeEl === this._notePopupScope && sameMount);
         if (reuse) {
             if (this._notePopupCurrent) this._notePopupHistory.push(this._notePopupCurrent);
         } else {
@@ -21711,6 +21746,8 @@ class BibleSearchPlugin extends Plugin {
         this.applyNotePopupFont(state);
         this.renderNotePopupContent(state);
         this.updateNotePopupBackButton();
+        // 最近打开 / 更新的注 / 串弹窗置顶，和出处弹窗共用递增序列，谁后动谁在前。
+        this.bringFloatingToFront(this._notePopupHost);
         return true;
     }
 
@@ -21749,7 +21786,9 @@ class BibleSearchPlugin extends Plugin {
         // 出处弹窗 / 快速插入弹窗里点开：挂到与触发浮层相同的顶层（body 或全屏元素），
         // 而不是标签页内容区——后者被浮层的 z-index 盖住。用触发窗口的矩形定位，
         // 视觉上仍铺满当前标签页，90% / 80% 也仍按该窗口计算。
-        if (this._notePopupFloatMount && typeof this._notePopupFloatMount.appendChild === 'function') {
+        this._notePopupFloating = !!(this._notePopupFloatMount &&
+            typeof this._notePopupFloatMount.appendChild === 'function');
+        if (this._notePopupFloating) {
             host.classList.add('is-floating');
             const anchor = this._notePopupAnchorEl;
             if (anchor && typeof anchor.getBoundingClientRect === 'function') {
@@ -21953,6 +21992,7 @@ class BibleSearchPlugin extends Plugin {
         this._notePopupScopeClassAdded = false;
         this._notePopupScopeEl = null;
         this._notePopupScope = null;
+        this._notePopupFloating = false;
         this._notePopupHost = null;
         this._notePopupDialog = null;
         this._notePopupBody = null;
@@ -27648,6 +27688,9 @@ class BibleSearchPlugin extends Plugin {
             this.tooltipActivateLevel(shell, level);
             this.clampTooltipIntoView(shell);
         }
+        // 最近打开 / 更新的出处弹窗置顶：从注解弹窗里再点出处时，旧的出处弹窗
+        // 已被 removeCurrentTooltip 清掉，这里新建的外壳要抬到当前注解弹窗之上。
+        this.bringFloatingToFront(shell);
         // 移动端适配：不再依赖悬停关闭，改为“点击弹窗以外区域”关闭
         // （由 onload 中注册的 document 级 click 处理器统一处理）
         return level;
@@ -27657,24 +27700,55 @@ class BibleSearchPlugin extends Plugin {
     // 弹窗外壳 .bible-inline-tooltip-host 里按顺序叠放若干「层」，每层是一份完整的经文视图
     // （标题行 + 工具条 + 内容）。_navStack 记录已打开的层，只有最后一层可见。
 
+    // 当前最上层浮层是哪一个：出处识别弹窗 / 注解弹窗共用 bringFloatingToFront 的递增序号。
+    // 注串弹窗若是 scoped（挂在三旧一新 / 侧边栏内部），一定在 body 级出处弹窗之下。
+    topmostFloatingKind(shell, noteHost) {
+        if (!shell) return noteHost ? 'note' : null;
+        if (!noteHost) return 'tooltip';
+        if (!(noteHost.classList && noteHost.classList.contains('is-floating'))) return 'tooltip';
+        const zOf = (el) => {
+            if (!el) return -Infinity;
+            if (typeof el._floatingZ === 'number') return el._floatingZ;
+            const v = parseFloat(el.style && el.style.zIndex);
+            return isFinite(v) ? v : -Infinity;
+        };
+        return zOf(shell) >= zOf(noteHost) ? 'tooltip' : 'note';
+    }
+
     // 点击弹窗以外的任何区域即关闭弹窗。
     // 注册在捕获阶段（见 onload），因此注解 / 串珠面板内部的 stopPropagation 不会挡住它：
     // 否则「弹窗浮在注解面板旁边、再点面板」时弹窗关不掉。
-    // 例外（视为「弹窗内」不关闭）：弹窗自身、经文引用（点了要开新弹窗或压新层）、串珠出处、弹窗菜单。
+    // 多层浮层并存时，一次点击只关最上层那一个：
+    // 出处弹窗在上 → 关出处弹窗（即便点在被遮住的注串弹窗上），别让注串弹窗抢先消失；
+    // 注串弹窗在上 → 关注串弹窗，出处弹窗保留。
+    // 例外（视为「弹窗内」不关闭）：最上层弹窗自身、经文引用（点了要开新弹窗或压新层）、串珠出处、弹窗菜单。
     handleTooltipOutsideClick(evt) {
         const t = evt && evt.target;
         if (!t || typeof t.closest !== 'function') return;
+        const shell = document.querySelector('.bible-inline-tooltip-host');
+        const noteHost = (this._notePopupHost && this._notePopupHost.isConnected !== false)
+            ? this._notePopupHost : null;
+        if (!shell && !noteHost) return;
         try {
-            if (t.closest('.bible-inline-tooltip')) return;
-            if (t.closest('.bible-note-popup-host')) return;
+            const top = this.topmostFloatingKind(shell, noteHost);
+            if (top === 'tooltip' && t.closest('.bible-inline-tooltip')) return;
+            if (top === 'note' && noteHost && t.closest('.bible-note-popup-host')) return;
             if (t.closest('.bible-inline-ref')) return;
             if (t.closest('.bible-note-ref-addr')) return;
             if (t.closest('.bible-tooltip-menu')) return;
             // 搜索框的短拼补全挂在 body 上（不属于弹窗 DOM），点候选项不能当成「点弹窗外部」
             if (t.closest('.bible-abbr-suggestion')) return;
         } catch (e) { return; }
-        if (!document.querySelector('.bible-inline-tooltip')) return;   // 没有弹窗就不必清理
+        if (!shell) return;   // 只有注串弹窗时仍由它的遮罩 / Esc / 关闭按钮处理
+        if (this.topmostFloatingKind(shell, noteHost) === 'note' && noteHost) {
+            this.closeNotePopup();
+            return;
+        }
         this.removeCurrentTooltip();
+        // 点击落在下层注串弹窗的透明遮罩上：出处弹窗已关，别让遮罩再把注串弹窗一起关掉。
+        if (noteHost && t.closest('.bible-note-popup-backdrop') && evt && evt.stopPropagation) {
+            evt.stopPropagation();
+        }
     }
 
     // 找到元素所属的经文弹窗外壳（自身就是外壳时也返回自身）
