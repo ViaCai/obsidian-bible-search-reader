@@ -3565,7 +3565,10 @@ body .bible-projection-fullscreen textarea::placeholder {
 /* 弹出菜单（复制范围 / 投影模式） */
 .bible-tooltip-menu {
     position: fixed;
-    z-index: 10001;
+    /* 兜底层级。出处弹窗 / 注解浮层由 bringFloatingToFront 抬到行内 z-index 10101+（递增），
+       showPopupMenu 打开时会读全局序列设为「当前最大值 +1」的行内 z-index 盖过它们；
+       这里仅作取不到序列时的兜底，数值须高于 CSS 里各浮层兜底值(10050)。 */
+    z-index: 10100;
     min-width: 120px;
     padding: 4px;
     background: var(--background-primary);
@@ -3586,11 +3589,6 @@ body .bible-projection-fullscreen textarea::placeholder {
 .bible-tooltip-menu-item:hover,
 .bible-tooltip-menu-item.is-active {
     background: var(--background-modifier-hover);
-}
-
-.bible-inline-tooltip-proj {
-    color: var(--text-accent);
-    border-color: var(--text-accent);
 }
 
 .bible-inline-tooltip-btn {
@@ -3617,6 +3615,12 @@ body .bible-projection-fullscreen textarea::placeholder {
 
 .bible-inline-tooltip-copy {
     margin-left: auto;
+    color: var(--text-accent);
+    border-color: var(--text-accent);
+}
+
+/* 投影按钮：必须放在 .bible-inline-tooltip-btn 之后，否则 accent 色被同权重的普通色覆盖成灰字 */
+.bible-inline-tooltip-proj {
     color: var(--text-accent);
     border-color: var(--text-accent);
 }
@@ -8051,7 +8055,7 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
     padding: 0;
 }
 /* 出处弹窗 / 快速插入弹窗里点开：与触发浮层同挂 body / 全屏元素，位置由 JS 按
-   当前标签页矩形给出；z-index 必须高于出处弹窗(10000)与菜单(10002)，否则被盖住。 */
+   当前标签页矩形给出；z-index 必须高于出处弹窗(10000)与菜单(10100)，否则被盖住。 */
 .bible-note-popup-host.is-floating {
     position: fixed;
     inset: auto;

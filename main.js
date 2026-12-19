@@ -1654,6 +1654,15 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.7': `## [6.4.7] - 2026-12-19
+
+### 修复
+- **出处识别弹窗里点「投影 / 复制」，选项菜单不再被遮住**：勾选经文后点投影，原先弹出的「逐节 / 并列 / 混合投影」菜单会被弹窗本体盖住，只隐约透出文字、点不到；现在菜单始终显示在弹窗之上，可正常选择。复制的范围菜单（本页 / 全局）同样修复。
+- **投影整屏时菜单正常显示**：整屏投影下出处弹窗挂在全屏层，菜单改为与弹窗同层挂载（跟随全屏元素），不会再被整屏层整块盖住。
+- **投影按钮恢复蓝色高亮**：修正工具条样式覆盖顺序，「投影」按钮不再是灰字、不再看起来像被禁用。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.6': `## [6.4.6] - 2026-12-19
 
 ### 新增
@@ -26607,7 +26616,30 @@ class BibleSearchPlugin extends Plugin {
             });
             menu.appendChild(row);
         }
-        document.body.appendChild(menu);
+        // 与出处弹窗 / 注解弹窗同层挂载：投影整屏时菜单若挂在 body 会被 top layer 整块盖住，
+        // 表现为点「投影 / 复制」按钮没反应。有全屏元素就挂进全屏元素内部（fixed 定位不受影响）。
+        const menuMount = (typeof document !== 'undefined' && document.fullscreenElement)
+            ? document.fullscreenElement : document.body;
+        menuMount.appendChild(menu);
+        // 出处弹窗每次打开/更新都被 bringFloatingToFront 抬到行内 z-index 10101+（递增），
+        // 行内样式优先于 CSS 里 .bible-tooltip-menu 的固定值，菜单会被弹窗盖住。
+        // 因此读触发按钮所在浮层的当前 z-index，菜单始终比它高 1。
+        try {
+            // _floatingZSeq 是 bringFloatingToFront 的全局递增序号（当前已分配的最大值），
+            // 用它 +1 可保证菜单高于出处弹窗及可能同时开着的注解浮层。
+            let base = 10100;
+            if (typeof this._floatingZSeq === 'number') base = this._floatingZSeq;
+            else {
+                const host = anchorEl && typeof anchorEl.closest === 'function'
+                    ? anchorEl.closest('.bible-inline-tooltip-host, .bible-note-popup-host') : null;
+                if (host) {
+                    const z = typeof host._floatingZ === 'number' ? host._floatingZ
+                        : parseFloat(host.style && host.style.zIndex);
+                    if (isFinite(z)) base = z;
+                }
+            }
+            menu.style.zIndex = String(base + 1);
+        } catch (e) { /* 取不到就沿用 CSS 的 10100 */ }
         const r = anchorEl.getBoundingClientRect();
         const mr = menu.getBoundingClientRect();
         let left = r.left;
