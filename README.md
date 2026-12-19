@@ -97,6 +97,8 @@
 
 > 💡 英文恢复本（ERV，`bible-erv-data.json`）为可下载数据，不随 Release 默认提供，可在设置 → 圣经版本管理中下载，与恢复本（CRV）对照显示。
 
+> 💡 新译本简体版（CNVS，`bible-cnvs-data.json`，来源 ebible.org `cmn-ncvs`）为可下载数据，不随 Release 默认提供，可在设置 → 圣经版本管理中下载，与恢复本 / 和合本对照显示。
+
 > 💡 如需使用其他圣经版本，直接叫AI照着bible-crv-data.json的内容格式为模板，生成你所要的圣经版本，并照着下方的推荐命名表命名文件，比如思高本，就命名为bible-sgb-data.json
 
 

@@ -57,6 +57,20 @@
         "英文恢复本（Recovery Version）全文 66 卷 1189 章 31,102 节，按 (bookId, chapter, verse) 对齐其它版本",
         "与恢复本（CRV）共用同一套书卷编号，可在阅读 / 检索中对照显示"
       ]
+    },
+    {
+      "file": "bible-cnvs-data.json",
+      "key": "CNVS",
+      "name": "新译本 简体",
+      "dataVersion": "2026.12.19.1",
+      "size": 12396978,
+      "sha256": "8ab53d0df461fb8c734b6238d4996db0b82fafb23083508b2173bd254c44b727",
+      "url": "https://raw.githubusercontent.com/ViaCai/obsidian-bible-search-reader/main/data/bible-cnvs-data.json",
+      "changes": [
+        "新增圣经新译本简体版（Chinese New Version Simplified，CNVS；来源 ebible.org cmn-ncvs）全文 66 卷 1189 章 31,104 条",
+        "按 (bookId, chapter, verse) 与其余版本对齐；28 处合并节按 CUVS 惯例补「（x、y节合并）」占位",
+        "去掉来源「　神」敬称空格，检索 / 阅读 / 对照显示与其它中文版本一致"
+      ]
     }
   ]
 }

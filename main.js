@@ -1513,7 +1513,8 @@ const DATA_MANIFEST_URL = 'https://raw.githubusercontent.com/ViaCai/obsidian-bib
 const DEFAULT_VERSIONS = [
     { key: 'CRV', name: '恢复本（推荐）', file: 'bible-crv-data.json', url: DATA_RAW_BASE + 'bible-crv-data.json' },
     { key: 'CUVS', name: '简体新标点和合本（主流）', file: 'bible-cuvs-data.json', url: DATA_RAW_BASE + 'bible-cuvs-data.json' },
-    { key: 'ERV', name: '英文恢复本', file: 'bible-erv-data.json', url: DATA_RAW_BASE + 'bible-erv-data.json' }
+    { key: 'ERV', name: '英文恢复本', file: 'bible-erv-data.json', url: DATA_RAW_BASE + 'bible-erv-data.json' },
+    { key: 'CNVS', name: '新译本 简体', file: 'bible-cnvs-data.json', url: DATA_RAW_BASE + 'bible-cnvs-data.json' }
 ];
 
 // 恢复本注解 / 串珠数据（与 bible-crv-data.json 配套，按 书卷-章 分组）
@@ -1653,6 +1654,14 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.6': `## [6.4.6] - 2026-12-19
+
+### 新增
+- **圣经新译本简体版（CNVS）**：新增可下载版本「新译本 简体」，来源 ebible.org \`cmn-ncvs\`，全文 66 卷 1189 章 31,104 条，与恢复本 / 和合本按同一套书卷编号对齐，可在检索、阅读与对照里使用；在设置 → 圣经版本管理中下载后勾选启用即可。
+- **合并节与用字对齐**：28 处合并节按和合本惯例在后一节补「（x、y节合并）」占位；去掉来源「　神」的敬称空格，检索「神」不受影响。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.5': `## [6.4.5] - 2026-12-18
 
 ### 修复
