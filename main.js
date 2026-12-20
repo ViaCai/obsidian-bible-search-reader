@@ -1654,6 +1654,13 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.8': `## [6.4.8] - 2026-12-20
+
+### 新增
+- **三旧一新顶部显示读经进度**：「新约 / 旧约」吸顶栏左侧显示当前这一篇（新约或旧约）读到哪了（如「新约 42% 启示录 10:1～11」），跟着正文滑轨在本段走过的比例实时刷新；最右侧显示整页整体进度「进度N%」，滑轨滑到底即为 100%。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.7': `## [6.4.7] - 2026-12-19
 
 ### 修复
@@ -18158,6 +18165,11 @@ class BibleDailyView extends ItemView {
         this._autoBusy = false;
         this._closed = false;
         this.sectionEls = {};
+        // 滚动进度（读了多少）相关的引用：每段左侧的 N% 与右侧整体「进度N%」
+        this.sectionProgressEls = {};
+        this.overallProgressEls = [];
+        this._progressPending = false;
+        this._progressObserver = null;
         this._audio = null;
         this._audioPath = null;
         this._popover = null;
@@ -18191,6 +18203,14 @@ class BibleDailyView extends ItemView {
         root.addClass('bible-daily-view');
         this.navEl = root.createDiv({ cls: 'bible-daily-nav' });
         this.scrollEl = root.createDiv({ cls: 'bible-daily-scroll' });
+        // 读经进度跟着滚动条（滑轨）走：滚动 / 尺寸变化就刷新百分比
+        this.scrollEl.addEventListener('scroll', () => this.scheduleProgressUpdate(), { passive: true });
+        try {
+            if (typeof ResizeObserver !== 'undefined') {
+                this._progressObserver = new ResizeObserver(() => this.scheduleProgressUpdate());
+                this._progressObserver.observe(this.scrollEl);
+            }
+        } catch (e) { /* 忽略 */ }
         this.applyFontSize();
         this.renderNav();
         await this.renderContent();
@@ -18198,6 +18218,8 @@ class BibleDailyView extends ItemView {
 
     destroy() {
         this.closePopover();
+        try { if (this._progressObserver) this._progressObserver.disconnect(); } catch (e) { /* 忽略 */ }
+        this._progressObserver = null;
         // 关掉标签页后不许自动链继续翻日子（audio 已拆，再播会另建一个挂不上的元素）
         this._closed = true;
         const audio = this._audio;
@@ -18305,6 +18327,7 @@ class BibleDailyView extends ItemView {
         try { if (this.contentEl && this.contentEl.style) this.contentEl.style.setProperty('--daily-font-size', px + 'px'); }
         catch (e) { /* 忽略 */ }
         if (this.fontLabelEl) { try { this.fontLabelEl.setText(px + 'px'); } catch (e) { /* 忽略 */ } }
+        this.scheduleProgressUpdate();
     }
 
     setFontSize(px) {
@@ -18417,6 +18440,8 @@ class BibleDailyView extends ItemView {
         const token = ++this._renderToken;
         scroll.empty();
         this.sectionEls = {};
+        this.sectionProgressEls = {};
+        this.overallProgressEls = [];
         const entry = dailyReadingOfDate(this.viewDate);
         if (!entry) {
             scroll.createDiv({ cls: 'bible-daily-empty', text: '这一天没有三旧一新的进度内容' });
@@ -18440,6 +18465,7 @@ class BibleDailyView extends ItemView {
         }
         this.renderSection(scroll, 'nt', '新约', entry.nt, primaryKey);
         this.renderSection(scroll, 'ot', '旧约', entry.ot, primaryKey);
+        this.scheduleProgressUpdate();
     }
 
     renderSection(parent, key, label, range, primaryKey) {
@@ -18448,7 +18474,22 @@ class BibleDailyView extends ItemView {
         this.sectionEls[key] = section;
         const head = section.createDiv({ cls: 'bible-daily-section-head' });
         head.createEl('span', { cls: 'bible-daily-section-badge', text: label });
+        // 左边：这一篇（新约 / 旧约）读到哪了——按滚动条（滑轨）在本段里走过的比例算，
+        // 只显示「N%」；滚到本段末尾为 100%。具体数值由 updateScrollProgress() 实时刷新。
+        const secProg = head.createEl('span', {
+            cls: 'bible-daily-section-progress',
+            text: '0%',
+            attr: { title: label + '已读进度（按滑轨位置：滚到本段末尾为 100%）' }
+        });
+        this.sectionProgressEls[key] = secProg;
         head.createEl('span', { cls: 'bible-daily-section-range', text: range.fullName + ' ' + dailyRangeLabel(range) });
+        // 最右边：整页整体读经进度「进度N%」——就看整页滚动条的位置，滑轨到底为 100%
+        const allProg = head.createEl('span', {
+            cls: 'bible-daily-overall-progress',
+            text: '进度0%',
+            attr: { title: '整体已读进度（按整页滑轨位置，滑到底为 100%）' }
+        });
+        this.overallProgressEls.push(allProg);
 
         // 该书卷的主版本条目一次性取出，逐章分派：书卷简介 / 主题是全书卷级（chapter 恒 0），
         // 纲目与经文才是逐章的。
@@ -18484,6 +18525,69 @@ class BibleDailyView extends ItemView {
             }
         }
         if (!shown) section.createDiv({ cls: 'bible-daily-empty', text: '没有读取到这一段的经文数据' });
+    }
+
+    // ========== 阅读进度（跟着滚动条走） ==========
+    // 整体进度：整页滚动条（滑轨）滑块的位置 —— 在最顶 0%，滑到底 100%。
+    // 每段进度：这一段的滚动条位置 —— 段首 0%，本段末尾整屏露完时 100%。
+    // 内容不够一屏（没有滑轨）时整体算 100%。
+    scheduleProgressUpdate() {
+        if (this._progressPending) return;
+        this._progressPending = true;
+        const run = () => {
+            this._progressPending = false;
+            try { this.updateScrollProgress(); } catch (e) { /* 忽略 */ }
+        };
+        try {
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+            else setTimeout(run, 16);
+        } catch (e) { run(); }
+    }
+
+    updateScrollProgress() {
+        const scroll = this.scrollEl;
+        if (!scroll) return;
+        const viewH = Number(scroll.clientHeight) || 0;
+        const scrollTop = Math.max(0, Number(scroll.scrollTop) || 0);
+        // 整体：滑块在最顶 0%，最底 100%
+        let overall = 100;
+        const maxScroll = (Number(scroll.scrollHeight) || 0) - viewH;
+        if (maxScroll > 0) {
+            overall = scrollTop >= maxScroll - 1 ? 100 : Math.floor(scrollTop * 100 / maxScroll);
+        }
+        overall = Math.max(0, Math.min(100, overall));
+        for (const el of this.overallProgressEls) {
+            try { el.setText('进度' + overall + '%'); } catch (e) { /* 忽略 */ }
+        }
+        // 每段：算出这一段在滚动内容坐标里的起点，再看滑轨在这段里走了多少
+        let scrollRectTop = null;
+        try {
+            const sr = scroll.getBoundingClientRect();
+            if (sr && typeof sr.top === 'number') scrollRectTop = sr.top;
+        } catch (e) { scrollRectTop = null; }
+        for (const key of ['nt', 'ot']) {
+            const el = this.sectionProgressEls[key];
+            const section = this.sectionEls[key];
+            if (!el || !section) continue;
+            let pct = 0;
+            try {
+                const r = section.getBoundingClientRect();
+                const h = Number(r.height) || 0;
+                // 段顶在滚动内容坐标里的位置（scrollRectTop 为 null 时退化为视口顶坐标）
+                const top = scrollRectTop == null ? (scrollTop + r.top) : (scrollTop + r.top - scrollRectTop);
+                const delta = scrollTop - top;
+                if (h <= 0) {
+                    pct = 100;
+                } else if (h <= viewH) {
+                    // 这一段不足一屏：随它进入视口从 0% 走到 100%
+                    pct = scrollRectTop == null && delta >= 0 ? 100 : Math.floor((scrollTop + viewH - top) * 100 / h);
+                } else {
+                    pct = Math.floor(delta * 100 / (h - viewH));
+                }
+                pct = Math.max(0, Math.min(100, pct));
+            } catch (e) { pct = 0; }
+            try { el.setText(pct + '%'); } catch (e) { /* 忽略 */ }
+        }
     }
 
     // 一章内「纲目 + 经文」按原文行序排成一条流：纲目是原文里的一行，

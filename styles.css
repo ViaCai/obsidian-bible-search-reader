@@ -6099,6 +6099,17 @@ body.theme-light .bible-daily-view {
 .bible-daily-font {
     color: var(--bible-accent);
 }
+/* 整体读经进度：「进度N%」，贴在「新约 / 旧约」吸顶栏最右边（整页滑轨位置，滑到底 100%） */
+.bible-daily-overall-progress {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding-left: 12px;
+    color: var(--bible-accent);
+    font-size: calc(var(--daily-font-size, 17px) * 0.76);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
 
 /* 播放器：播放键 + 进度条 + 时间合成一个药丸形整体，不再散落成一排独立控件 */
 .bible-daily-player {
@@ -6270,6 +6281,15 @@ body.theme-light .bible-daily-view {
     font-size: calc(var(--daily-font-size, 17px) * 0.76);
     font-variant-numeric: tabular-nums;
     word-break: break-word;
+}
+/* 当前这一段（新约 / 旧约）已读了多少：「N%」，按滑轨位置算，紧跟在「新约 / 旧约」徽章后面 */
+.bible-daily-section-progress {
+    flex: 0 0 auto;
+    color: var(--bible-accent);
+    font-size: calc(var(--daily-font-size, 17px) * 0.76);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 .bible-daily-chapter {
     margin-top: 30px;
