@@ -1684,6 +1684,7 @@ const CHANGELOG_CONTENT = {
 - **移动端投影覆盖整屏**：对齐 Hymns 的原生界面约定，投影层覆盖整个屏幕，打开后自动把焦点交给投影；桌面端行为不变。
 - **繁体与「第N篇」经文出处识别**：支持約七17 等繁体出处，识别「正如诗篇第二篇上所记」中的「诗篇第二篇」；修正单章书裸节号与约三29 等解析。
 - **检索页与阅读页折叠项默认收起**：指定项目默认保持折叠，切页返回后仍恢复默认折叠状态。
+- **经文弹窗分区定位与界面自适应**：侧边栏点开的经文弹窗留在侧边栏，宽度与内容高度随窗口 / 侧栏 / 虚拟视口变化实时调整并保留拖动位置，仍优先在锚点下方打开。
 
 ### 小提示
 - 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
@@ -13406,9 +13407,7 @@ class BibleSearchView extends ItemView {
         const anchor = this.compareBtn || this.container;
         const doc = getElDoc(anchor);
         const win = getDocWin(doc);
-        const vp = getViewportRect(win, doc);
-        const viewEl = this.contentEl || this.container;
-        const visible = getVisibleContentRect(doc, win, viewEl);
+        const visible = getAnchorVisibleRect(doc, win, anchor);
         const safe = mobile ? getMobileSafeInsets(doc, win) : { top: 0, bottom: 0, left: 0, right: 0 };
 
         // 遮罩铺满当前 WebView：点按钮区外任何位置都能关掉对照设置
@@ -13444,7 +13443,7 @@ class BibleSearchView extends ItemView {
             mountTopLayerOverlay(modal, anchor);
             const placeCompare = () => {
                 if (!modal.isConnected) return;
-                const vis = getVisibleContentRect(doc, win, viewEl);
+                const vis = getAnchorVisibleRect(doc, win, anchor);
                 const sf = getMobileSafeInsets(doc, win);
                 const maxW = Math.max(120, vis.width - sf.left - sf.right - 16);
                 const maxH = Math.max(120, vis.height - sf.top - sf.bottom - 16);
@@ -27659,6 +27658,8 @@ class BibleSearchPlugin extends Plugin {
             }
             // 按住标题行可以把这个弹窗拖到别处（层切换 / 重建内容时外壳不变，不会失效）
             this.enableTooltipDrag(shell);
+            // 所在界面尺寸变化时实时重算弹窗大小与位置
+            this.enableTooltipAutoResize(shell, targetEl);
             // 记住「用同一锚点重开弹窗」的入口：切换注解时正文要重新渲染，且保持当前所在的层级
             this._tooltipRefresh = async () => { await this.rebuildTooltipStack(shell); };
         }
@@ -28575,9 +28576,7 @@ class BibleSearchPlugin extends Plugin {
             const shellRect = shell.getBoundingClientRect();
             const vp = getViewportRect(tipWin, tipDoc);
             const sf = isNativeChromeEnv(tipDoc) ? getMobileSafeInsets(tipDoc, tipWin) : { top: 0, bottom: 0, left: 0, right: 0 };
-            const viewEl = targetEl && targetEl.closest
-                ? (targetEl.closest('.bible-search-container') || targetEl.closest('.workspace-split') || null) : null;
-            const vis = getVisibleContentRect(tipDoc, tipWin, viewEl);
+            const vis = getAnchorVisibleRect(tipDoc, tipWin, targetEl);
             const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
             const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
             const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
@@ -28718,29 +28717,106 @@ class BibleSearchPlugin extends Plugin {
         if (level.syncNotes) this._syncNotesToolbar = level.syncNotes;
     }
 
-    // 内容高度变化后，把弹窗收进可视区域
-    clampTooltipIntoView(shell) {
-        if (!shell || !shell.parentElement) return;
+    // 弹窗所在分区的可见边界：从侧边栏点开的留在侧边栏，主标签页按整个主工作区
+    tooltipBounds(shell) {
         const d = getElDoc(shell);
         const w = getDocWin(d);
         const vp = getViewportRect(w, d);
         const sf = isNativeChromeEnv(d) ? getMobileSafeInsets(d, w) : { top: 0, bottom: 0, left: 0, right: 0 };
-        const vis = getVisibleContentRect(d, w, null);
+        const vis = shell._anchor ? getAnchorVisibleRect(d, w, shell._anchor) : getVisibleContentRect(d, w, null);
         const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
         const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
         const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
         const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 8;
-        const maxW = Math.max(1, maxRight - minLeft);
-        shell.style.maxWidth = maxW + 'px';
-        shell.style.minWidth = Math.min(200, maxW) + 'px';
-        const r = shell.getBoundingClientRect();
-        let top = r.top;
-        if (r.bottom > maxBottom) top = Math.max(minTop, maxBottom - r.height);
-        if (top < minTop) top = minTop;
-        let left = r.left;
-        if (left + r.width > maxRight) left = Math.max(minLeft, maxRight - r.width);
-        if (left < minLeft) left = minLeft;
-        setOverlayPos(shell, left, top, d, w);
+        return { d, w, minLeft, maxRight, minTop, maxBottom,
+            maxW: Math.max(1, maxRight - minLeft), maxH: Math.max(1, maxBottom - minTop) };
+    }
+
+    // 内容高度变化或所在界面尺寸变化时，重算弹窗尺寸并收进可视区域
+    layoutTooltip(shell) {
+        if (!shell || !shell.parentElement) return;
+        const b = this.tooltipBounds(shell);
+        const w = Math.min(420, b.maxW);
+        shell.style.width = Math.round(w) + 'px';
+        shell.style.minWidth = Math.min(200, b.maxW) + 'px';
+        shell.style.maxWidth = Math.round(b.maxW) + 'px';
+        shell.style.maxHeight = Math.round(b.maxH) + 'px';
+        // 标题栏 / 工具条保留在顶部，内容区按剩余高度收缩（默认最多 300px）
+        let fixedH = 0;
+        const levels = shell.querySelectorAll ? shell.querySelectorAll('.bible-inline-tooltip-level') : [];
+        for (const lv of levels) {
+            if (lv.style && lv.style.display === 'none') continue;
+            const hd = lv.querySelector ? lv.querySelector('.bible-inline-tooltip-header') : null;
+            const tb = lv.querySelector ? lv.querySelector('.bible-inline-tooltip-toolbar') : null;
+            for (const el of [hd, tb]) {
+                if (el && el.getBoundingClientRect) {
+                    const r = el.getBoundingClientRect();
+                    if (r && isFinite(r.height) && r.height > 0) fixedH += r.height;
+                }
+            }
+            break;
+        }
+        if (!fixedH) fixedH = 104;
+        const contentMax = Math.round(Math.max(80, Math.min(300, b.maxH - fixedH - 24)));
+        for (const lv of levels) {
+            const ct = lv.querySelector ? lv.querySelector('.bible-inline-tooltip-content') : null;
+            if (ct && ct.style) ct.style.maxHeight = contentMax + 'px';
+        }
+        // 用弹窗的实际高度夹取位置：可见区高度 maxH 只是上限，
+        // 若拿 maxH 当弹窗高度来夹 top，弹窗会被一路压到可见区顶部。
+        const r = shell.getBoundingClientRect ? shell.getBoundingClientRect() : { left: 0, top: 0, height: 0 };
+        const realH = Math.max(1, Math.min(r.height || 0, b.maxH));
+        let left, top;
+        if (shell._dragOffset) {
+            left = b.minLeft + shell._dragOffset.left;
+            top = b.minTop + shell._dragOffset.top;
+        } else {
+            left = r.left;
+            top = r.top;
+        }
+        if (left + w > b.maxRight) left = Math.max(b.minLeft, b.maxRight - w);
+        if (left < b.minLeft) left = b.minLeft;
+        if (top + realH > b.maxBottom) top = Math.max(b.minTop, b.maxBottom - realH);
+        if (top < b.minTop) top = b.minTop;
+        setOverlayPos(shell, left, top, b.d, b.w);
+    }
+
+    // 内容高度变化后，把弹窗收进可视区域
+    clampTooltipIntoView(shell) {
+        this.layoutTooltip(shell);
+    }
+
+    // 所在界面（窗口、侧栏、虚拟视口、原生界面抽屉）变化时实时重算弹窗尺寸与位置
+    enableTooltipAutoResize(shell, anchorEl) {
+        if (!shell || shell._unbindLayout) return;
+        const d = getElDoc(shell);
+        const w = getDocWin(d);
+        const viewEl = anchorEl && anchorEl.closest
+            ? (anchorEl.closest('.bible-search-container') || anchorEl.closest('.workspace-split') || null) : null;
+        const relayout = () => { if (shell.isConnected !== false) this.layoutTooltip(shell); };
+        const cleanups = [];
+        try {
+            if (w && w.addEventListener) {
+                w.addEventListener('resize', relayout);
+                cleanups.push(() => w.removeEventListener('resize', relayout));
+            }
+            const vv = w && w.visualViewport;
+            if (vv && vv.addEventListener) {
+                vv.addEventListener('resize', relayout);
+                vv.addEventListener('scroll', relayout);
+                cleanups.push(() => { vv.removeEventListener('resize', relayout); vv.removeEventListener('scroll', relayout); });
+            }
+            const RO = (w && w.ResizeObserver) || (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+            if (RO && d && d.body) {
+                const ro = new RO(relayout);
+                ro.observe(d.body);
+                if (viewEl) ro.observe(viewEl);
+                cleanups.push(() => { try { ro.disconnect(); } catch (e) { /* 忽略 */ } });
+            }
+        } catch (e) { /* 忽略 */ }
+        shell._unbindLayout = () => {
+            for (const fn of cleanups) { try { fn(); } catch (e) { /* 忽略 */ } }
+        };
     }
 
     // 按住标题行拖动经文弹窗。绑定在外壳上（层切换 / 注解开关重建内容时外壳不变），
@@ -28800,13 +28876,14 @@ class BibleSearchPlugin extends Plugin {
                 const dragWin = getDocWin(dragDoc);
                 const vp = getViewportRect(dragWin, dragDoc);
                 const sf = isNativeChromeEnv(dragDoc) ? getMobileSafeInsets(dragDoc, dragWin) : { top: 0, bottom: 0, left: 0, right: 0 };
-                const vis = getVisibleContentRect(dragDoc, dragWin, null);
+                const vis = shell._anchor ? getAnchorVisibleRect(dragDoc, dragWin, shell._anchor) : getVisibleContentRect(dragDoc, dragWin, null);
                 const minLeft = Math.max(vis.left, vp.left + sf.left) + 6;
                 const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 6;
                 const minTop = Math.max(vis.top, vp.top + sf.top) + 6;
                 const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 6;
                 const left = Math.min(Math.max(minLeft, start.left + dx), Math.max(minLeft, maxRight - w));
                 const top = Math.min(Math.max(minTop, start.top + dy), Math.max(minTop, maxBottom - h));
+                shell._dragOffset = { left: left - minLeft, top: top - minTop };
                 setOverlayPos(shell, left, top, dragDoc, dragWin);
             };
             const dragDoc = getElDoc(shell) || (typeof document !== 'undefined' ? document : null);
@@ -28917,6 +28994,7 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         for (const host of shells) {
+            try { if (host && host._unbindLayout) host._unbindLayout(); } catch (e) { /* 忽略 */ }
             try { if (host.parentNode) host.remove(); } catch (e) { /* 忽略 */ }
         }
         try {
