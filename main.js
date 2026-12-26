@@ -69,6 +69,25 @@ const BIBLE_BOOKS = [
     { id: 65, fullName: '犹大书', shortName: '犹', testament: 'new', maxChapters: 1 },
     { id: 66, fullName: '启示录', shortName: '启', testament: 'new', maxChapters: 22 }
 ];
+// ==================== 繁体经文出处归一 ====================
+// 只作用于「出处解析」用的文本副本：繁体书卷名 / 常用字按 1 字 → 1 字归一为简体，
+// 字符偏移与原文完全一致，高亮与点击仍按原文切片显示繁体。
+// 覆盖 66 卷书正名 / 简称 / 别名里的繁体字（創世記、詩篇、馬太福音、約翰壹貳參書、啟示錄…）
+// 以及引用格式用字（節、貳、參、陸）。
+const REF_TRAD_TO_SIMP = {
+    '創': '创', '記': '记', '數': '数', '約': '约', '書': '书', '師': '师', '紀': '纪', '歷': '历',
+    '詩': '诗', '傳': '传', '賽': '赛', '亞': '亚', '結': '结', '彌': '弥', '鴻': '鸿', '該': '该',
+    '瑪': '玛', '馬': '马', '羅': '罗', '後': '后', '門': '门', '啟': '启', '啓': '启', '猶': '犹',
+    '來': '来', '參': '叁', '貳': '贰', '陸': '陆', '節': '节', '錄': '录', '與': '与', '並': '并'
+};
+const REF_TRAD_RE = new RegExp('[' + Object.keys(REF_TRAD_TO_SIMP).join('') + ']', 'g');
+function normalizeRefScript(text) {
+    const s = String(text == null ? '' : text);
+    // 「參」在经节里是数字 3（约參 / 三章），在笔记正文里却常见于「參看 / 參見 / 參考」等引导词：
+    // 紧跟看 / 见 / 阅 / 考的「參」先按简体「参」保留，其余一律归一为「叁」。
+    return s.replace(/參(?=[看见見阅閱考])/g, '参').replace(REF_TRAD_RE, (ch) => REF_TRAD_TO_SIMP[ch] || ch);
+}
+
 // ==================== 圣经书卷简介（66 卷，构建生成，勿手工编辑）====================
 // 数据源：data/bible-book-intros.json；由 tools/build_book_intros.py 生成。
 // 插件目录里存在该数据文件时优先读取，否则用内置常量兜底：
@@ -175,6 +194,7 @@ const BOOK_ALIASES = {
     // 书信别名
     '彼得前书': '彼前', '彼得后书': '彼后',
     '约翰一书': '约壹', '约翰二书': '约贰', '约翰三书': '约叁',
+    '约翰壹书': '约壹', '约翰贰书': '约贰', '约翰叁书': '约叁',
     '提摩太前书': '提前', '提摩太后书': '提后',
     // 历史书别名
     '撒母耳记上': '撒上', '撒母耳记下': '撒下',
@@ -1654,6 +1674,19 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.4.9': `## [6.4.9] - 2026-12-27
+
+### 新增
+- **点击圣经纲目正文打开整卷书纲目窗口**：点击纲目文字（被识别为经文出处的字与候选框保持原功能）即可打开整卷书纲目窗口，按「卷 / 壹 / 一 / 1 / a /（一）」等序号层级缩进，支持关键词筛选、点条目跳到对应经节查看详细内容；窗口标题栏可拖动，尺寸随所在界面变化实时调整。
+- **移动端原生界面浮层适配**：适配 Obsidian 1.16 原生界面（侧边栏为独立 WebView），书卷 / 章数 / 字号下拉、对照设置、经文识别弹窗、圣经音频面板一律按锚点所属 WebView 创建与挂载，留在触发它的侧边栏或标签页区，避开原生顶底栏、灵动岛与侧栏遮挡，补不透明底色，点外部区域即可关闭。
+
+### 修复
+- **移动端投影覆盖整屏**：对齐 Hymns 的原生界面约定，投影层覆盖整个屏幕，打开后自动把焦点交给投影；桌面端行为不变。
+- **繁体与「第N篇」经文出处识别**：支持約七17 等繁体出处，识别「正如诗篇第二篇上所记」中的「诗篇第二篇」；修正单章书裸节号与约三29 等解析。
+- **检索页与阅读页折叠项默认收起**：指定项目默认保持折叠，切页返回后仍恢复默认折叠状态。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.8': `## [6.4.8] - 2026-12-20
 
 ### 新增
@@ -5254,7 +5287,7 @@ class BibleSearchEngine {
     parseQuery(query) {
         const refs = [];
         const keywords = [];
-        const normalizedQuery = query.replace(/[～~]/g, '-').replace(/[：:]/g, ':');
+        const normalizedQuery = normalizeRefScript(query).replace(/[～~]/g, '-').replace(/[：:]/g, ':');
         let keywordMode = 'and';
         if (/[,，]/.test(query) && !/[；;。.]/.test(query)) {
             keywordMode = 'and_ordered';
@@ -5271,7 +5304,7 @@ class BibleSearchEngine {
         // 中文书卷名同理（「约三 29」「太 1-4」「约 3:16」），否则后半截会被当成关键词。
         for (let i = 0; i < tokens.length - 1; i++) {
             const shortName = bookAbbrOf(tokens[i]) || (BOOK_MAP[tokens[i]] ? tokens[i] : '');
-            if (shortName && /^[\d０-９一二三四五六七八九十百零〇]/.test(tokens[i + 1])) {
+            if (shortName && /^(?:第[ \t　]*)?[\d０-９一二三四五六七八九十百零〇]/.test(tokens[i + 1])) {
                 tokens[i] = shortName + tokens[i + 1];
                 tokens.splice(i + 1, 1);
             }
@@ -5404,6 +5437,7 @@ class BibleSearchEngine {
     }
 
     parseVerseReference(part) {
+        part = normalizeRefScript(part);
         let bookShortName = '';
         let remaining = '';
         for (const sn of SEARCH_BOOK_NAMES) {
@@ -5445,7 +5479,14 @@ class BibleSearchEngine {
             } else {
                 // 「太1-3」「太一～三章」这类两端都只写章号的范围：展开成若干整章。
                 // 两端都解析不出「章:节」才走这里，所以「太1:1-3」仍是节范围，语义不混。
-                const chText = s => String(s).trim().replace(/[章篇]$/, '');
+                const chText = s => {
+                    const t = String(s).trim().replace(/^第[ \t　]*/, '');
+                    const m = t.match(/^([\d一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)/);
+                    if (!m) return t;
+                    const rest = t.slice(m[0].length).trim();
+                    if (rest === '' || /^[章篇]/.test(rest)) return m[1];
+                    return t;
+                };
                 const ch1 = parseNumber(chText(rangeParts[0]));
                 const ch2 = parseNumber(chText(rangeParts[1]));
                 if (book.maxChapters === 1) {
@@ -5467,7 +5508,10 @@ class BibleSearchEngine {
             } else {
                 // 「太1」「太一」「诗23篇」这类只写章号、不写节号的写法：展开成整章。
                 // endVerse 用哨兵值，matchVerseRef 会把该章的所有节都纳入结果。
-                const chText = String(rangeParts[0]).trim().replace(/[章篇]$/, '');
+                const chTextRaw = String(rangeParts[0]).trim().replace(/^第[ \t　]*/, '');
+                const chRest = chTextRaw.replace(/^([\d一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)/, '');
+                const chMatch = chTextRaw.match(/^([\d一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+)/);
+                const chText = (chMatch && (chRest.trim() === '' || /^[章篇]/.test(chRest.trim()))) ? chMatch[1] : chTextRaw;
                 const ch = parseNumber(chText);
                 if (book.maxChapters === 1) {
                     // 单章书没有「第几章」的说法：裸数字按「第 1 章第 N 节」
@@ -5697,6 +5741,478 @@ function isMobileDeviceEnv() {
             /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
     } catch (err) { /* 忽略 */ }
     return false;
+}
+
+// ==================== 移动端浮层：锚点文档（el.doc / el.win）+ body 坐标换算 ====================
+// Obsidian 1.16+ 原生界面（body.has-native-chrome）下，手机侧边栏运行在独立 WebView：
+//   · 侧边栏有自己的 document，用全局 document 挂浮层会跑到主窗口标签页区；
+//     官方要求用 el.doc / el.win 替代 document / window。
+//   · 原生导航栏 / 底栏在 WebView 之外渲染，网页 DOM 无法越出 WebView，
+//     用 --safe-area-inset-* / --native-header-inset / --mobile-toolbar-height 避让。
+//   · 根容器 transform 会让 position:fixed 被截在特定分区，故移动端统一 position:absolute
+//     挂到锚点所在 document.body，把视口坐标换算成 body 局部坐标。
+function isNativeChromeEnv(doc) {
+    try {
+        const has = (x) => !!(x && x.body && x.body.classList && (
+            x.body.classList.contains('has-native-chrome') ||
+            x.body.classList.contains('is-sidebar-web-view') ||
+            x.body.classList.contains('is-native-sheet')));
+        if (has(doc || (typeof document !== 'undefined' ? document : null))) return true;
+        // 侧边栏 WebView 的 body 只有 is-sidebar-web-view；主窗口若已开原生界面则一并认定
+        return has(typeof document !== 'undefined' ? document : null);
+    } catch (e) { return false; }
+}
+function isSidebarWebView(doc) {
+    try {
+        const d = doc || (typeof document !== 'undefined' ? document : null);
+        return !!(d && d.body && d.body.classList && d.body.classList.contains('is-sidebar-web-view'));
+    } catch (e) { return false; }
+}
+// 元素所属 document / window：Obsidian 1.16 原生界面用 el.doc / el.win 暴露跨 WebView 文档
+function getElDoc(el) {
+    try { if (el && (el.doc || el.ownerDocument)) return el.doc || el.ownerDocument; } catch (e) { /* 忽略 */ }
+    return (typeof document !== 'undefined') ? document : null;
+}
+function getDocWin(doc) {
+    try { if (doc && (doc.defaultView || doc.win)) return doc.defaultView || doc.win; } catch (e) { /* 忽略 */ }
+    return (typeof window !== 'undefined') ? window : null;
+}
+function getDocComputedStyle(el, win) {
+    try {
+        const w = win || (el ? getDocWin(getElDoc(el)) : null) || (typeof window !== 'undefined' ? window : null);
+        if (w && typeof w.getComputedStyle === 'function') return w.getComputedStyle(el);
+    } catch (e) { /* 忽略 */ }
+    try { if (typeof getComputedStyle === 'function') return getComputedStyle(el); } catch (e) { /* 忽略 */ }
+    return { getPropertyValue: () => '', transform: '' };
+}
+function getViewportRect(win, doc) {
+    const w = win || (typeof window !== 'undefined' ? window : null);
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const vv = (w && w.visualViewport) ? w.visualViewport : null;
+    const dw = (d && d.documentElement) ? d.documentElement.clientWidth : 0;
+    const dh = (d && d.documentElement) ? d.documentElement.clientHeight : 0;
+    const width = Math.max(vv ? Math.round(vv.width) : 0, (w && w.innerWidth) || 0) || dw || 320;
+    const height = Math.max(vv ? Math.round(vv.height) : 0, (w && w.innerHeight) || 0) || dh || 320;
+    return { left: 0, top: 0, width: Math.max(width, 1), height: Math.max(height, 1) };
+}
+// 整屏矩形：视口与所有可见顶层分区（抽屉 / 工作区）的并集，投影用它盖住主窗口 WebView 全部区域
+function getFullScreenRect(doc, win) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const w = win || getDocWin(d);
+    const vp = getViewportRect(w, d);
+    let left = vp.left, top = vp.top, right = vp.left + vp.width, bottom = vp.top + vp.height;
+    try {
+        for (const sel of ['.app-container', '.workspace', '.workspace-drawer', '.workspace-split.mod-root']) {
+            const nodes = (d && d.querySelectorAll) ? d.querySelectorAll(sel) : [];
+            for (const el of nodes) {
+                const cs = getDocComputedStyle(el, w);
+                if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (!r || !r.width || !r.height) continue;
+                left = Math.min(left, r.left);
+                top = Math.min(top, r.top);
+                right = Math.max(right, r.right);
+                bottom = Math.max(bottom, r.bottom);
+            }
+        }
+    } catch (e) { /* 忽略 */ }
+    return { left, top, width: Math.max(right - left, 1), height: Math.max(bottom - top, 1) };
+}
+// 原生界面下手机侧边栏在独立原生 WebView 中绘制，主 WebView 的 DOM 里没有它的布局，
+// 但宿主仍会用 body/.app-container 的 padding 或 --safe-area-inset-left 留出侧栏宽度，
+// 且 .workspace-drawer 往往仍保留对应矩形。取这些信号的最大值作为左侧被遮挡宽度。
+function getNativeSidebarCover(doc, win) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!isNativeChromeEnv(d) || isSidebarWebView(d)) return { left: 0, right: 0 };
+    const w = win || getDocWin(d);
+    const vp = getViewportRect(w, d);
+    let leftCover = 0, rightCover = 0;
+    const num = (cs, name) => {
+        try { return parseFloat(cs && cs.getPropertyValue ? cs.getPropertyValue(name) : '') || 0; }
+        catch (e) { return 0; }
+    };
+    try {
+        const body = d && d.body;
+        if (body) {
+            const cs = getDocComputedStyle(body, w);
+            leftCover = Math.max(leftCover, parseFloat(cs.paddingLeft) || 0, parseFloat(cs.marginLeft) || 0, num(cs, '--safe-area-inset-left'));
+            rightCover = Math.max(rightCover, parseFloat(cs.paddingRight) || 0, parseFloat(cs.marginRight) || 0, num(cs, '--safe-area-inset-right'));
+        }
+        const app = d && d.querySelector ? d.querySelector('.app-container') : null;
+        if (app) {
+            const acs = getDocComputedStyle(app, w);
+            leftCover = Math.max(leftCover, parseFloat(acs.paddingLeft) || 0);
+            rightCover = Math.max(rightCover, parseFloat(acs.paddingRight) || 0);
+        }
+    } catch (e) { /* 忽略 */ }
+    try {
+        const nodes = (d && d.querySelectorAll) ? d.querySelectorAll('.workspace-drawer, .workspace-sidedock') : [];
+        for (const el of nodes) {
+            const cs = getDocComputedStyle(el, w);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (!r || r.width < 8 || r.height < 80) continue;
+            // 贴左边且不是全屏/全宽抽屉：右边缘就是被原生侧栏盖住的像素数
+            if (r.left <= 4 && r.right > 0 && r.right < vp.width * 0.9) {
+                leftCover = Math.max(leftCover, r.right - vp.left);
+            }
+            // 贴右边的抽屉对称处理
+            if (r.right >= vp.left + vp.width - 4 && r.left > vp.left + vp.width * 0.1) {
+                rightCover = Math.max(rightCover, vp.left + vp.width - r.left);
+            }
+        }
+    } catch (e) { /* 忽略 */ }
+    const cap = Math.round(vp.width * 0.6);
+    return {
+        left: Math.min(Math.max(0, leftCover), cap),
+        right: Math.min(Math.max(0, rightCover), cap)
+    };
+}
+// 当前 WebView 内真正可见的主内容区：原生界面下抽屉 / 原生侧栏会盖住主区 WebView 一条边，
+// 弹窗若按整个 vp 居中，左边就会被裁掉。用主工作区矩形 + 原生侧栏遮挡 + 插件视图自身矩形夹住。
+function getVisibleContentRect(doc, win, viewEl) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const w = win || getDocWin(d);
+    const vp = getViewportRect(w, d);
+    let left = vp.left, top = vp.top, right = vp.left + vp.width, bottom = vp.top + vp.height;
+    try {
+        const nodes = (d && d.querySelectorAll) ? d.querySelectorAll('.workspace-split.mod-root') : [];
+        for (const el of nodes) {
+            const cs = getDocComputedStyle(el, w);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (!r || r.width < 80 || r.height < 80) continue;
+            const l = Math.max(vp.left, r.left), t = Math.max(vp.top, r.top);
+            const rr = Math.min(vp.left + vp.width, r.right), bb = Math.min(vp.top + vp.height, r.bottom);
+            if (rr - l >= 80 && bb - t >= 80) { left = l; top = t; right = rr; bottom = bb; break; }
+        }
+    } catch (e) { /* 忽略 */ }
+    // 原生界面额外扣掉独立 WebView 侧栏覆盖的宽度（即便主区 DOM 仍报全宽）
+    const cover = getNativeSidebarCover(d, w);
+    left = Math.max(left, vp.left + cover.left);
+    right = Math.min(right, vp.left + vp.width - cover.right);
+    // 插件视图自身一定位于未被原生侧栏盖住的可视区，用它的矩形再夹一次
+    if (viewEl && viewEl.getBoundingClientRect) {
+        try {
+            const vr = viewEl.getBoundingClientRect();
+            if (vr && vr.width >= 80 && vr.height >= 80) {
+                left = Math.max(left, vp.left, vr.left);
+                right = Math.min(right, vp.left + vp.width, vr.right);
+            }
+        } catch (e) { /* 忽略 */ }
+    }
+    return { left, top, right, bottom, width: Math.max(right - left, 1), height: Math.max(bottom - top, 1) };
+}
+// 锚点所属区域的可见矩形：从侧边栏（抽屉 / 独立 WebView）点开的浮层必须留在侧边栏，
+// 不能按 getVisibleContentRect 的主工作区（.workspace-split.mod-root）跑到主标签页区；
+// 主工作区内无论分栏多窄，都按整个主区可见范围给浮层留足宽度。
+function getAnchorVisibleRect(doc, win, anchorEl) {
+    const d = doc || getElDoc(anchorEl);
+    const w = win || getDocWin(d);
+    if (isSidebarWebView(d)) {
+        // 原生界面侧边栏是独立 WebView，其左侧可能被原生「标签页」条遮住；
+        // 插件视图自身矩形已避开该遮挡，必须参与求交，否则窗口左边仍被挡。
+        const sv = anchorEl && anchorEl.closest
+            ? (anchorEl.closest('.bible-search-container') || anchorEl.closest('.workspace-split') || null) : null;
+        return getVisibleContentRect(d, w, sv);
+    }
+    const vp = getViewportRect(w, d);
+    let side = null;
+    if (anchorEl && anchorEl.closest) {
+        try { side = anchorEl.closest('.workspace-drawer, .workspace-sidedock, .mod-left-split, .mod-right-split'); } catch (e) { side = null; }
+    }
+    if (side && side.getBoundingClientRect) {
+        const cs = getDocComputedStyle(side, w);
+        if (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')) {
+            const r = side.getBoundingClientRect();
+            if (r && r.width >= 80 && r.height >= 80) {
+                const left = Math.max(vp.left, r.left), top = Math.max(vp.top, r.top);
+                const right = Math.min(vp.left + vp.width, r.right), bottom = Math.min(vp.top + vp.height, r.bottom);
+                if (right - left >= 80 && bottom - top >= 80) {
+                    return { left, top, right, bottom, width: right - left, height: bottom - top };
+                }
+            }
+        }
+    }
+    return getVisibleContentRect(d, w, null);
+}
+function getOverlayHost(doc) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    return (d && (d.body || d.documentElement)) || null;
+}
+function getHostScale(host, win) {
+    try {
+        const t = getDocComputedStyle(host, win).transform || '';
+        const m = t.match(/matrix\(([^)]+)\)/);
+        if (m) {
+            const p = m[1].split(',').map(Number);
+            return { x: p[0] || 1, y: p[3] || 1 };
+        }
+        const m3 = t.match(/matrix3d\(([^)]+)\)/);
+        if (m3) {
+            const p = m3[1].split(',').map(Number);
+            return { x: p[0] || 1, y: p[5] || 1 };
+        }
+    } catch (e) { /* 忽略 */ }
+    return { x: 1, y: 1 };
+}
+// 把视口坐标矩形换算成目标 document.body 内 absolute 定位坐标
+function overlayRectInHost(rect, doc, win) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const host = getOverlayHost(d);
+    const w = win || getDocWin(d);
+    const br = host && host.getBoundingClientRect ? host.getBoundingClientRect() : { left: 0, top: 0 };
+    const sc = getHostScale(host, w);
+    const sx = sc.x || 1, sy = sc.y || 1;
+    const sl = (host && host.scrollLeft) || 0, st = (host && host.scrollTop) || 0;
+    return {
+        left: (rect.left - br.left) / sx + sl,
+        top: (rect.top - br.top) / sy + st,
+        right: (rect.right - br.left) / sx + sl,
+        bottom: (rect.bottom - br.top) / sy + st,
+        width: (rect.width || 0) / sx,
+        height: (rect.height || 0) / sy
+    };
+}
+function setOverlayRect(el, rect, doc, win) {
+    const d = doc || getElDoc(el);
+    const w = win || getDocWin(d);
+    const r = overlayRectInHost(rect, d, w);
+    el.style.position = 'absolute';
+    el.style.left = Math.round(r.left) + 'px';
+    el.style.top = Math.round(r.top) + 'px';
+    el.style.width = Math.round(r.width) + 'px';
+    el.style.height = Math.round(r.height) + 'px';
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+}
+function setOverlayPos(el, left, top, doc, win) {
+    const d = doc || getElDoc(el);
+    const w = win || getDocWin(d);
+    const r = overlayRectInHost({ left, top, width: 0, height: 0 }, d, w);
+    el.style.position = 'absolute';
+    el.style.left = Math.round(r.left) + 'px';
+    el.style.top = Math.round(r.top) + 'px';
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+}
+// 浮层安全区：原生界面用宿主注入的原生 inset（原生顶栏 / 底栏 / 灵动岛），
+// 非原生界面沿用保守兜底（灵动岛 59px + Obsidian 网页底栏 68px）。
+function getMobileSafeInsets(doc, win) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    const w = win || getDocWin(d);
+    const read = (name) => {
+        try {
+            for (const root of [d && d.documentElement, d && d.body]) {
+                if (!root || !root.style) continue;
+                const v = parseFloat(getDocComputedStyle(root, w).getPropertyValue(name)) || 0;
+                if (v > 0) return v;
+            }
+        } catch (e) { /* 忽略 */ }
+        return 0;
+    };
+    const ua = (w && w.navigator && w.navigator.userAgent)
+        || (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    const touches = (w && w.navigator && w.navigator.maxTouchPoints)
+        || (typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0;
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touches > 1);
+    const hostTop = read('--safe-area-inset-top');
+    const hostBottom = read('--safe-area-inset-bottom');
+    const hostLeft = read('--safe-area-inset-left');
+    const hostRight = read('--safe-area-inset-right');
+    let bodyLeft = 0, bodyRight = 0;
+    try {
+        const cs = getDocComputedStyle(d && d.body, w);
+        bodyLeft = Math.max(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.marginLeft) || 0);
+        bodyRight = Math.max(parseFloat(cs.paddingRight) || 0, parseFloat(cs.marginRight) || 0);
+    } catch (e) { /* 忽略 */ }
+    if (isNativeChromeEnv(d)) {
+        return {
+            top: Math.max(read('--native-header-inset'), hostTop, 8),
+            bottom: Math.max(read('--mobile-toolbar-height'), hostBottom, 8),
+            left: Math.max(hostLeft, bodyLeft, 8),
+            right: Math.max(hostRight, bodyRight, 8)
+        };
+    }
+    return {
+        top: Math.max(hostTop, isIOS ? 59 : 24),
+        bottom: Math.max(hostBottom, isIOS ? 34 : 0) + 68,
+        left: 8,
+        right: 8
+    };
+}
+// 原生界面下主题可能给 --background-primary 带透明度；解析后补一层不透明底色，杜绝透明弹窗
+function ensureOpaqueOverlayBg(el, doc, win) {
+    if (!el || !el.style) return;
+    const d = doc || getElDoc(el);
+    const w = win || getDocWin(d);
+    let bg = 'var(--background-primary)';
+    if (isNativeChromeEnv(d)) {
+        try {
+            const raw = String(getDocComputedStyle(d && d.body, w).getPropertyValue('--background-primary') || '').trim();
+            const m = raw.match(/rgba?\([^)]*,\s*([\d.]+)\s*\)/);
+            const alpha = m ? parseFloat(m[1]) : 1;
+            if (raw === 'transparent' || (m && alpha < 0.99)) {
+                bg = (d && d.body && d.body.classList.contains('theme-dark')) ? '#1e1e1e' : '#ffffff';
+            }
+        } catch (e) { /* 忽略 */ }
+    }
+    if (!el.style.background) el.style.background = bg;
+    if (!el.style.color) el.style.color = 'var(--text-normal)';
+}
+// 不再使用 Popover API：Obsidian 新版移动端的 [popover] 宿主样式会清掉背景，
+// 且 top layer 被限制在标签页区。这里只负责清理历史残留的 popover 属性。
+function promoteOverlayToTopLayer(el) {
+    demoteOverlayFromTopLayer(el);
+    return false;
+}
+function demoteOverlayFromTopLayer(el) {
+    try {
+        if (el && typeof el.hidePopover === 'function' && el.matches(':popover-open')) el.hidePopover();
+    } catch (err) { /* 忽略 */ }
+    try {
+        if (el && typeof el.hasAttribute === 'function' && el.hasAttribute('popover')) el.removeAttribute('popover');
+    } catch (err) { /* 忽略 */ }
+}
+// 统一挂到锚点所属 document.body（mobile 用 absolute），避免侧边栏按钮的弹窗跑到主窗口标签页区
+function mountTopLayerOverlay(el, anchorEl) {
+    const d = getElDoc(anchorEl) || getElDoc(el) || (typeof document !== 'undefined' ? document : null);
+    const host = getOverlayHost(d);
+    demoteOverlayFromTopLayer(el);
+    el.classList.remove('bible-mobile-overlay');
+    if (!el.classList.contains('bible-projection-fullscreen')) ensureOpaqueOverlayBg(el, d, getDocWin(d));
+    host.appendChild(el);
+    // 投影层用 fixed 铺满整个 WebView（原生界面由 data-covers-native-chrome 收起抽屉），
+    // 不能被这里统一改成 absolute，否则又会退回标签页区
+    if (isMobileDeviceEnv() && !el.classList.contains('bible-projection-fullscreen')) el.style.position = 'absolute';
+    return host;
+}
+// 点浮层以外区域即关闭：pointerdown + touchstart 捕获阶段，兼容被 preventDefault / stopPropagation 的手势。
+// 延后一帧注册，避免打开浮层的这次触摸立刻把它关掉；allowFn 用于放行触发按钮本身（由它自己的 click 处理开/关）。
+function bindOverlayOutsideDismiss(getTarget, onOutside, allowFn, doc) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    let active = true;
+    let bound = false;
+    const handler = (e) => {
+        const el = typeof getTarget === 'function' ? getTarget() : getTarget;
+        if (!el || !el.isConnected) { unbind(); return; }
+        const t = e && e.target;
+        if (t && (t === el || (typeof el.contains === 'function' && el.contains(t)))) return;
+        if (typeof allowFn === 'function' && allowFn(t)) return;
+        onOutside();
+    };
+    const unbind = () => {
+        active = false;
+        if (!bound || !d) return;
+        bound = false;
+        try { d.removeEventListener('pointerdown', handler, true); } catch (e) { /* 忽略 */ }
+        try { d.removeEventListener('touchstart', handler, true); } catch (e) { /* 忽略 */ }
+    };
+    setTimeout(() => {
+        if (!active || !d) return;
+        bound = true;
+        try { d.addEventListener('pointerdown', handler, true); } catch (e) { /* 忽略 */ }
+        try { d.addEventListener('touchstart', handler, true); } catch (e) { /* 忽略 */ }
+    }, 0);
+    return unbind;
+}
+
+// ===== 整卷纲目窗口：序号前缀 → 层级缩进；纲目 → 它所领起的那节经文 =====
+// 恢复本纲目按「壹 / 一 / 1 / a /（一）」等序号层层嵌套；不同书卷使用的层级种类
+// 不完全相同（如王下用「十二」+「1」，弗用「壹」「一」「1」「a」），所以先取一本书里
+// 实际出现的序号种类，按固定次序排好再映射成 0、1、2… 级，避免写死某一套编号。
+const OUTLINE_PREFIX_RANK = {
+    vol: 0, cnBig: 1, cn: 2, digit: 3, lower: 4, parenNum: 5, parenNote: 6, other: 7
+};
+function outlineCnNumber(src) {
+    const D = { 〇: 0, 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    let total = 0, cur = -1;
+    for (const ch of String(src || '')) {
+        if (D[ch] != null) cur = cur < 0 ? D[ch] : cur * 10 + D[ch];
+        else if (ch === '十') { total += (cur < 0 ? 1 : cur) * 10; cur = -1; }
+        else if (ch === '百') { total += (cur < 0 ? 1 : cur) * 100; cur = -1; }
+    }
+    return total + (cur < 0 ? 0 : cur);
+}
+function outlinePrefixKind(content) {
+    const src = String(content == null ? '' : content).replace(/^[\s　]+/, '');
+    if (/^卷[一二三四五六七八九十百]+/.test(src)) return 'vol';
+    if (/^[壹贰叁肆伍陆柒捌玖拾][\s　]/.test(src)) return 'cnBig';
+    if (/^[一二三四五六七八九十百〇零两]+[\s　]/.test(src)) return 'cn';
+    if (/^\d{1,3}(?:[\s　]|(?=[^\s\d]))/.test(src)) return 'digit';
+    if (/^[a-z](?=[\s　\.、]|[^ -])/.test(src)) return 'lower';
+    if (/^[（(][一二三四五六七八九十百〇零两\d]+[)）]/.test(src)) return 'parenNum';
+    if (/^[（(]/.test(src)) return 'parenNote';
+    return 'other';
+}
+function outlineLevelsFor(entries) {
+    const hasBig = entries.some(e => outlinePrefixKind(e && e.content) === 'cnBig');
+    let maxCn = 0;
+    const cnValues = entries.map((e) => {
+        const src = String(e && e.content == null ? '' : e.content).replace(/^[\s　]+/, '');
+        const m = src.match(/^([一二三四五六七八九十百〇零两]+)[\s　]/);
+        if (!m) return null;
+        const v = outlineCnNumber(m[1]);
+        if (v > maxCn) maxCn = v;
+        return v;
+    });
+    // 有「壹贰叁」时中文数字序号都是次级；否则「十二 / 二一 / 四四」等 ≥11 的才是大段
+    const cnMajor = !hasBig && maxCn >= 11;
+    const rankOf = (e, idx) => {
+        const kind = outlinePrefixKind(e && e.content);
+        if (kind === 'cn') {
+            if (hasBig) return OUTLINE_PREFIX_RANK.cn;
+            const v = cnValues[idx];
+            return (cnMajor && v != null && v >= 11) || !cnMajor ? OUTLINE_PREFIX_RANK.cnBig : OUTLINE_PREFIX_RANK.cn;
+        }
+        return OUTLINE_PREFIX_RANK[kind];
+    };
+    const ranks = [];
+    for (let i = 0; i < entries.length; i++) {
+        const r = rankOf(entries[i], i);
+        if (r != null && ranks.indexOf(r) < 0) ranks.push(r);
+    }
+    ranks.sort((a, b) => a - b);
+    let prevLevel = 0;
+    return entries.map((e, idx) => {
+        const kind = outlinePrefixKind(e && e.content);
+        const rank = rankOf(e, idx);
+        let level;
+        if (rank == null || kind === 'parenNote' || kind === 'other') {
+            level = prevLevel + 1;
+        } else {
+            const at = ranks.indexOf(rank);
+            level = at >= 0 ? at : Math.max(0, ranks.length - 1);
+        }
+        prevLevel = level;
+        return level;
+    });
+}
+// 经文数据与纲目按 lineIndex 严格穿插，纲目后面最近的那节经文就是它领起的位置
+function findOutlineTargetVerse(outline, sortedVerses) {
+    const li = Number(outline && outline.lineIndex);
+    if (!isFinite(li) || !sortedVerses || !sortedVerses.length) return null;
+    let lo = 0, hi = sortedVerses.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Number(sortedVerses[mid].lineIndex) <= li) lo = mid + 1;
+        else hi = mid;
+    }
+    return sortedVerses[lo] || null;
+}
+// 投影尺寸：与 Hymns 诗歌投影一致，铺满整个 WebView 视口。
+// 移动端原生界面由 data-covers-native-chrome 通知宿主隐藏顶/底栏并收起侧栏，
+// 不需要（也不能）靠分区矩形换算去"避开"抽屉——那样只会投在标签页区。
+function projectionFullSizeCss(doc, win) {
+    return 'top:0;left:0;width:100vw;height:100vh;';
+}
+function applyProjectionFullSize(el, doc, win) {
+    if (!el || !el.style) return;
+    el.style.position = 'fixed';
+    el.style.top = '0';
+    el.style.left = '0';
+    el.style.width = '100vw';
+    el.style.height = '100vh';
 }
 
 // 移动端状态栏兜底：Obsidian 通常会把真实状态栏高度注入 --safe-area-inset-top，
@@ -6253,11 +6769,40 @@ class BibleProjectionOverlay {
         }
     }
 
+    // 与 Hymns 同源的宿主原生界面隐藏/恢复；close() 时必须成对调用，否则侧栏不会再弹出
+    hideHostChrome() {
+        this._chromeHidden = false;
+        if (!this.app || !this.app.isMobile) return;
+        try {
+            const d = (typeof document !== 'undefined') ? document : null;
+            if (d && d.body && d.body.classList) d.body.classList.add('bible-proj-on');
+            if (this.overlay && this.overlay.dataset) this.overlay.dataset.coversNativeChrome = 'true';
+            this._chromeHidden = true;
+        } catch (e) { /* 忽略 */ }
+    }
+
+    restoreHostChrome() {
+        if (!this._chromeHidden) return;
+        this._chromeHidden = false;
+        if (!this.app || !this.app.isMobile) return;
+        try {
+            const d = (typeof document !== 'undefined') ? document : null;
+            if (d && d.body && d.body.classList) d.body.classList.remove('bible-proj-on');
+            // 投影交接（经文 ↔ 诗歌）时另一层还在：给它补上标记，原生界面保持隐藏直到最后一层移除
+            const others = d && typeof d.querySelectorAll === 'function'
+                ? d.querySelectorAll('.bible-projection-fullscreen, .hymns-proj, .bible-proj-fullscreen') : [];
+            for (const other of others) {
+                if (other === this.overlay || (other.dataset && other.dataset.coversNativeChrome)) continue;
+                if (other.dataset) other.dataset.coversNativeChrome = 'true';
+            }
+        } catch (e) { /* 忽略 */ }
+    }
+
     open() {
         LIVE_BIBLE_PROJECTIONS.add(this);
         this.overlay = document.createElement('div');
         this.overlay.className = 'bible-projection-fullscreen';
-        this.overlay.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;display:flex;flex-direction:column;background:var(--bp-bg);color:var(--bp-fg);';
+        this.overlay.style.cssText = 'position:fixed;' + projectionFullSizeCss() + 'z-index:9999;display:flex;flex-direction:column;background:var(--bp-bg);color:var(--bp-fg);';
 
         const topBar = document.createElement('div');
         topBar.className = 'bible-proj-topbar';
@@ -6490,7 +7035,23 @@ class BibleProjectionOverlay {
         this.overlay.appendChild(this.blankFullEl);
         this.bindBlankCover(this.blankFullEl);
 
-        document.body.appendChild(this.overlay);
+        mountTopLayerOverlay(this.overlay);
+        // 与 Hymns 诗歌投影同一套 Obsidian 原生界面约定：投影根元素（body 直接子元素）
+        // 带 data-covers-native-chrome，宿主 nativeChrome 看到整屏覆盖层后会自己隐藏原生
+        // 顶/底栏、状态栏并收起展开的侧栏；同时给 body 挂 bible-proj-on 作旧版 DOM 兜底。
+        // ⚠️ 不要直接调 mobileNavbar.hideNavigation / 手动 pin 侧栏（会给 iOS 原生窗口发消息）。
+        this.hideHostChrome();
+        applyProjectionFullSize(this.overlay);
+        // 与 Hymns 一致：挂好就立刻聚焦主窗口投影层，把焦点从侧边栏 WebView 拉回来
+        try { this.overlay.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+        // 旋转 / 抽屉开合 / 软键盘弹出时保持投影铺满整个视口
+        this._projViewportResize = () => applyProjectionFullSize(this.overlay);
+        try {
+            if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', this._projViewportResize);
+            if (typeof window !== 'undefined' && window.visualViewport && window.visualViewport.addEventListener) {
+                window.visualViewport.addEventListener('resize', this._projViewportResize);
+            }
+        } catch (e) { /* 忽略 */ }
         // 黑屏按钮 / H 键 / 自动黑屏：挂载后再绑，关闭时统一注销
         this.blankMode = null;
         this.bindBlankButton();
@@ -11562,6 +12123,11 @@ class BibleProjectionOverlay {
             window.removeEventListener('resize', this._clockResizeHandler);
             this._clockResizeHandler = null;
         }
+        if (this._projViewportResize && typeof window !== 'undefined') {
+            try { window.removeEventListener('resize', this._projViewportResize); } catch (e) { /* 忽略 */ }
+            try { if (window.visualViewport) window.visualViewport.removeEventListener('resize', this._projViewportResize); } catch (e) { /* 忽略 */ }
+            this._projViewportResize = null;
+        }
         this._measureClockSpace = null;
         this.quickSearchEl = null;
         this.topRowEl = null;
@@ -11643,12 +12209,18 @@ class BibleProjectionOverlay {
                             }
                         }
                     } catch (e) { /* 忽略 */ }
+                    this.restoreHostChrome();
+                    demoteOverlayFromTopLayer(el);
                     try { if (el.parentNode) el.remove(); } catch (e) { /* 忽略 */ }
                 };
                 document.addEventListener('fullscreenchange', onChange);
                 timer = setTimeout(finish, 240);
             }
-            if (!deferred) { try { el.remove(); } catch (e) { /* 忽略 */ } }
+            if (!deferred) {
+                this.restoreHostChrome();
+                demoteOverlayFromTopLayer(el);
+                try { el.remove(); } catch (e) { /* 忽略 */ }
+            }
             this.overlay = null;
         }
         // 注意：removeEventListener 的 capture 必须与注册时一致，否则监听残留会导致关闭后快捷键仍生效
@@ -11924,6 +12496,7 @@ class BibleProjectionOverlay {
             host.style.padding = '0';
             host.style.overflow = 'hidden';
             host.style.position = 'relative';
+            demoteOverlayFromTopLayer(this.overlay);
             host.appendChild(this.overlay);
             this.projectionLeaf = leaf;
             this.clearProjectionMounting();
@@ -11969,9 +12542,9 @@ class BibleProjectionOverlay {
         } catch (e) { /* 忽略 */ }
         try { leaf.detach(); } catch (e) { /* 忽略 */ }
         if (this.overlay) {
-            document.body.appendChild(this.overlay);
+            mountTopLayerOverlay(this.overlay);
             this.overlay.classList.remove('bible-proj-in-tab');
-            this.overlay.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;display:flex;flex-direction:column;background:var(--bp-bg);color:var(--bp-fg);';
+            this.overlay.style.cssText = 'position:fixed;' + projectionFullSizeCss() + 'z-index:9999;display:flex;flex-direction:column;background:var(--bp-bg);color:var(--bp-fg);';
             // cssText 会清掉之前写在覆盖层上的全部内联变量：投影主题的 color-scheme、
             // 自定义主题色、通告分界线粗细都会丢。必须在这里补回，否则按 S 进出检索后
             // 亮线跳回默认 2px，原生控件也会重新跟随 Obsidian 明暗模式。
@@ -12012,11 +12585,8 @@ class BibleProjectionOverlay {
             return;
         }
         if (this.projectionLeaf) this.restoreToFullscreen();
-        o.style.width = '100vw';
-        o.style.height = '100vh';
-        o.style.top = '0';
+        applyProjectionFullSize(o);
         o.style.bottom = '0';
-        o.style.left = '0';
         o.style.right = 'auto';
         o.style.zIndex = '9999';
         // 等侧边栏完成布局后再按实际宽度收窄投影区（多次校正，照顾布局动画较慢的设备）
@@ -12043,11 +12613,8 @@ class BibleProjectionOverlay {
         const o = this.overlay;
         // 回退路径：退出检索时必须把宽度复位为全屏，否则 applySplitLayout 收窄的像素宽度会残留，
         // 导致再按 S（或点「全屏」按钮）时投影区无法扩大回全屏。
-        o.style.width = '100vw';
-        o.style.height = '100vh';
-        o.style.top = '0';
+        applyProjectionFullSize(o);
         o.style.bottom = '0';
-        o.style.left = '0';
         o.style.right = 'auto';
         o.style.maxWidth = '';
         o.style.zIndex = '9999';
@@ -12835,18 +13402,84 @@ class BibleSearchView extends ItemView {
     _openCompareModal() {
         // 移除旧的弹窗
         this._closeCompareModal();
+        const mobile = isMobileDeviceEnv();
+        const anchor = this.compareBtn || this.container;
+        const doc = getElDoc(anchor);
+        const win = getDocWin(doc);
+        const vp = getViewportRect(win, doc);
+        const viewEl = this.contentEl || this.container;
+        const visible = getVisibleContentRect(doc, win, viewEl);
+        const safe = mobile ? getMobileSafeInsets(doc, win) : { top: 0, bottom: 0, left: 0, right: 0 };
 
-        // 创建遮罩层
-        this._compareBackdrop = document.createElement('div');
-        this._compareBackdrop.className = 'bible-overlay-backdrop active';
-        this._compareBackdrop.addEventListener('click', () => this.toggleComparePanel());
-        document.body.appendChild(this._compareBackdrop);
+        // 遮罩铺满当前 WebView：点按钮区外任何位置都能关掉对照设置
+        const backdrop = (doc || document).createElement('div');
+        backdrop.className = 'bible-overlay-backdrop active';
+        backdrop.style.cssText = 'position:fixed;top:0;left:0;right:auto;bottom:auto;width:100vw;height:100vh;background:rgba(0,0,0,0.3);z-index:2090;';
+        if (mobile) {
+            getOverlayHost(doc).appendChild(backdrop);
+            setOverlayRect(backdrop, getFullScreenRect(doc, win), doc, win);
+            backdrop.style.zIndex = '2090';
+            backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) this.toggleComparePanel(); });
+        } else {
+            (doc || document).body.appendChild(backdrop);
+            backdrop.addEventListener('click', () => this.toggleComparePanel());
+        }
+        this._compareBackdrop = backdrop;
 
-        // 创建弹窗容器
-        const modal = document.createElement('div');
+        const modal = (doc || document).createElement('div');
         modal.className = 'bible-compare-modal';
-        modal.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:var(--background-primary);border:1px solid var(--bible-card-border);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:1001;width:400px;max-width:90vw;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;';
+        const maxH = Math.max(120, visible.height - safe.top - safe.bottom - 16);
+        const maxW = Math.max(120, visible.width - safe.left - safe.right - 16);
+        modal.style.cssText = 'position:fixed;top:0;left:0;background:var(--background-primary);color:var(--text-normal);'
+            + 'border:1px solid var(--bible-card-border);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,0.25);'
+            + 'z-index:2100;width:400px;max-width:' + (mobile ? maxW + 'px' : '90vw')
+            + ';max-height:' + (mobile ? maxH + 'px' : '80vh')
+            + ';display:flex;flex-direction:column;overflow-y:auto;-webkit-overflow-scrolling:touch;';
+        this._buildCompareModal(modal, modal);
+        if (mobile) {
+            // 移动端让整个弹窗滚动（含说明 / 开关 / 版本列表），高度不够时不会遮住下半部分
+            modal.style.display = 'block';
+            const list = modal.querySelector('.bible-compare-modal-list');
+            if (list) { list.style.flex = 'none'; list.style.overflowY = 'visible'; }
+            mountTopLayerOverlay(modal, anchor);
+            const placeCompare = () => {
+                if (!modal.isConnected) return;
+                const vis = getVisibleContentRect(doc, win, viewEl);
+                const sf = getMobileSafeInsets(doc, win);
+                const maxW = Math.max(120, vis.width - sf.left - sf.right - 16);
+                const maxH = Math.max(120, vis.height - sf.top - sf.bottom - 16);
+                const mw = Math.min(modal.offsetWidth || modal.clientWidth || maxW, maxW);
+                const mh = Math.min(modal.offsetHeight || modal.clientHeight || maxH, maxH);
+                modal.style.maxWidth = maxW + 'px';
+                modal.style.maxHeight = maxH + 'px';
+                const minLeft = vis.left + sf.left;
+                const maxLeft = Math.max(minLeft, vis.right - sf.right - mw);
+                const left = Math.round(Math.max(minLeft, Math.min(minLeft + (vis.width - sf.left - sf.right - mw) / 2, maxLeft)));
+                const top = Math.round(Math.max(sf.top, Math.min(sf.top + (vis.height - sf.top - sf.bottom - mh) / 2, vis.bottom - sf.bottom - mh)));
+                setOverlayPos(modal, left, top, doc, win);
+            };
+            placeCompare();
+            requestAnimationFrame(placeCompare);
+        } else {
+            (doc || document).body.appendChild(modal);
+            modal.style.top = '50%';
+            modal.style.left = '50%';
+            modal.style.transform = 'translate(-50%,-50%)';
+        }
+        this._compareModal = modal;
+        // Obsidian 底部悬浮导航等原生 / 高分 z-index 区域未必会命中遮罩，补一层捕获监听兜底
+        this._compareOutside = bindOverlayOutsideDismiss(
+            () => this._compareModal,
+            () => this.toggleComparePanel(),
+            (t) => !!(this.compareBtn && t && (t === this.compareBtn || this.compareBtn.contains && this.compareBtn.contains(t)))
+                || !!(backdrop && t === backdrop),
+            doc
+        );
+        try { if (typeof modal.focus === 'function') modal.focus({ preventScroll: true }); } catch (err) { /* 忽略 */ }
+    }
 
+    // 填充对照设置内容。modal 是承载内容的容器，focusEl 是要聚焦的元素。
+    _buildCompareModal(modal, focusEl) {
         // 标题栏
         const header = modal.createDiv({ cls: 'bible-compare-modal-header' });
         const headerTitle = header.createEl('h3', { text: '对照设置' });
@@ -12959,27 +13592,33 @@ class BibleSearchView extends ItemView {
         this._compareModalList = modal.createDiv({ cls: 'bible-compare-modal-list' });
         this._renderCompareModal();
 
-        document.body.appendChild(modal);
         this._compareModal = modal;
-        // 弹窗在 body 层：单独接管方向键 / 空格，并让焦点离开插件面板
+        // 弹窗挂在宿主 Modal / body 层：单独接管方向键 / 空格，并让焦点离开插件面板
         this._cmpCursorVisible = false;
         this._cmpCursorIdx = -1;
         this._cmpCursorKey = null;
         this._cmpKbIgnoreUntil = Date.now() + 200;
         this.setupCompareModalKeyboard();
         try {
-            if (typeof modal.setAttribute === 'function') modal.setAttribute('tabindex', '-1');
-            if (typeof modal.focus === 'function') modal.focus({ preventScroll: true });
+            if (focusEl && typeof focusEl.setAttribute === 'function') focusEl.setAttribute('tabindex', '-1');
+            if (focusEl && typeof focusEl.focus === 'function') focusEl.focus({ preventScroll: true });
         } catch (err) { /* 忽略 */ }
     }
 
     _closeCompareModal() {
+        if (this._compareOutside) {
+            try { this._compareOutside(); } catch (e) { /* 忽略 */ }
+            this._compareOutside = null;
+        }
         if (this._compareModal) {
-            this._compareModal.remove();
+            demoteOverlayFromTopLayer(this._compareModal);
+            try { this._compareModal.remove(); } catch (e) { /* 忽略 */ }
             this._compareModal = null;
         }
+        this._compareModalList = null;
         if (this._compareBackdrop) {
-            this._compareBackdrop.remove();
+            demoteOverlayFromTopLayer(this._compareBackdrop);
+            try { this._compareBackdrop.remove(); } catch (e) { /* 忽略 */ }
             this._compareBackdrop = null;
         }
         this._compareNotesCb = null;
@@ -14185,7 +14824,35 @@ class BibleSearchView extends ItemView {
         return this.goSearchPage(this.currentPage - 1);
     }
 
+    // 折叠区块一律默认收起：切换检索页 / 阅读页后复位，避免上一次展开的状态残留
+    setSectionCollapsed(section, collapsed) {
+        if (!section || !section.children) return;
+        let header = null, body = null;
+        for (const ch of section.children) {
+            if (!ch || !ch.classList) continue;
+            if (ch.classList.contains('bible-section-header')) header = ch;
+            else if (ch.classList.contains('bible-section-body') || ch.classList.contains('bible-action-grid') || ch.classList.contains('bible-type-grid')) body = ch;
+        }
+        if (body) body.style.display = collapsed ? 'none' : (body.classList.contains('bible-section-body') ? 'block' : 'flex');
+        if (header && header.children) {
+            for (const ch of header.children) {
+                if (ch && ch.classList && ch.classList.contains('bible-section-icon')) {
+                    ch.textContent = collapsed ? '▶' : '▼';
+                    break;
+                }
+            }
+        }
+    }
+
+    resetAllSectionsCollapsed() {
+        const host = this.container;
+        if (!host || typeof host.querySelectorAll !== 'function') return;
+        const sections = host.querySelectorAll('.bible-section');
+        for (const sec of sections) this.setSectionCollapsed(sec, true);
+    }
+
     switchTab(tab) {
+        this.resetAllSectionsCollapsed();
         // 勾选「保留候选」时，切换标签页也要把当前标签页已选中的候选经文冻结进候选池，
         // 否则最后一次搜索结果中选中、之后才切走的项会丢失（编号不会继续往后累加）
         if (this.keepCandidates && this.activeTab && this.activeTab !== tab) {
@@ -14777,7 +15444,7 @@ class BibleSearchView extends ItemView {
         const actionSection = actionSlot.createDiv({ cls: 'bible-section bible-action-section' });
         const actionHeader = actionSection.createDiv({ cls: 'bible-section-header' });
         // 折叠箭头与阅读页、检索范围、检索种类等区块保持一致；展开态为 ▼，收起后为 ▶
-        const actionIcon = actionHeader.createEl('span', { cls: 'bible-section-icon', text: '▼' });
+        const actionIcon = actionHeader.createEl('span', { cls: 'bible-section-icon', text: '▶' });
         actionHeader.createEl('span', { text: '全局操作' });
         // 字体大小按钮（与阅读页「全局操作」标题右侧的按钮一致）
         const searchFontBtn = actionHeader.createEl('button', { cls: 'bible-section-font-btn', attr: { title: '字体大小' } });
@@ -14789,6 +15456,7 @@ class BibleSearchView extends ItemView {
         // 「保留候选」复选框：勾选后重新搜索时保留已选中的候选经文
         this.buildKeepCandidatesControl(actionHeader);
         const actionBody = actionSection.createDiv({ cls: 'bible-action-grid' });
+        actionBody.style.display = 'none';
         actionHeader.addEventListener('click', () => {
             const isCollapsed = actionBody.style.display === 'none';
             actionBody.style.display = isCollapsed ? 'flex' : 'none';
@@ -14804,9 +15472,10 @@ class BibleSearchView extends ItemView {
 
         const typeSection = typeSlot.createDiv({ cls: 'bible-section' });
         const typeHeader = typeSection.createDiv({ cls: 'bible-section-header' });
-        const typeIcon = typeHeader.createEl('span', { cls: 'bible-section-icon', text: '▼' });
+        const typeIcon = typeHeader.createEl('span', { cls: 'bible-section-icon', text: '▶' });
         typeHeader.createEl('span', { text: '检索种类' });
         const typeBody = typeSection.createDiv({ cls: 'bible-type-grid' });
+        typeBody.style.display = 'none';
         typeHeader.addEventListener('click', () => {
             const isCollapsed = typeBody.style.display === 'none';
             typeBody.style.display = isCollapsed ? 'flex' : 'none';
@@ -14848,9 +15517,10 @@ class BibleSearchView extends ItemView {
 
         const pageActionSection = pageActionSlot.createDiv({ cls: 'bible-section' });
         const pageActionHeader = pageActionSection.createDiv({ cls: 'bible-section-header' });
-        const pageActionIcon = pageActionHeader.createEl('span', { cls: 'bible-section-icon', text: '▼' });
+        const pageActionIcon = pageActionHeader.createEl('span', { cls: 'bible-section-icon', text: '▶' });
         pageActionHeader.createEl('span', { text: '本页操作' });
         const pageActionBody = pageActionSection.createDiv({ cls: 'bible-action-grid' });
+        pageActionBody.style.display = 'none';
         pageActionHeader.addEventListener('click', () => {
             const isCollapsed = pageActionBody.style.display === 'none';
             pageActionBody.style.display = isCollapsed ? 'flex' : 'none';
@@ -15501,8 +16171,10 @@ class BibleSearchView extends ItemView {
                     this.fillItemLinkedText(contentEl, displayText, item);
                 }
             } else if (item.type === 'outline') {
-                // 纲目里的经文出处同样可点，点出处只弹经文、不选中
+                // 纲目里的经文出处同样可点，点出处只弹经文、不选中；
+                // 点其余纲目文字打开整卷纲目窗口（候选框不受影响）
                 this.fillItemLinkedText(contentEl, displayText, item);
+                this.plugin.bindOutlineTextClick(contentEl, item);
             } else if (nd && nd.m && nd.m.length) {
                 this.plugin.renderTextWithMarkers(contentEl, displayText, nd.m, (kind, label) => {
                     this.toggleVerseNotePanel(card, item, nd, kind, label, 'search');
@@ -16326,7 +16998,7 @@ class BibleSearchView extends ItemView {
         // 全局操作区块（模仿搜索视图的折叠区块）
         const actionSection = this.readerFixedTop.createDiv({ cls: 'bible-section bible-action-section' });
         const actionHeader = actionSection.createDiv({ cls: 'bible-section-header' });
-        const actionIcon = actionHeader.createEl('span', { cls: 'bible-section-icon', text: '▼' });
+        const actionIcon = actionHeader.createEl('span', { cls: 'bible-section-icon', text: '▶' });
         actionHeader.createEl('span', { text: '全局操作' });
         // 字体大小按钮（点击弹出调节面板）
         const fontSizeBtn = actionHeader.createEl('button', { cls: 'bible-section-font-btn', attr: { title: '字体大小' } });
@@ -16338,6 +17010,7 @@ class BibleSearchView extends ItemView {
         // 「保留候选」复选框：勾选后切换书卷/章节时保留已选中的候选经文
         this.buildKeepCandidatesControl(actionHeader);
         const actionBody = actionSection.createDiv({ cls: 'bible-action-grid' });
+        actionBody.style.display = 'none';
         actionHeader.addEventListener('click', () => {
             const isCollapsed = actionBody.style.display === 'none';
             actionBody.style.display = isCollapsed ? 'flex' : 'none';
@@ -16384,7 +17057,7 @@ class BibleSearchView extends ItemView {
         // 本页操作区块（参照全局操作的可折叠布局）
         const pageActionSection = this.readerFixedTop.createDiv({ cls: 'bible-section' });
         const pageActionHeader = pageActionSection.createDiv({ cls: 'bible-section-header' });
-        const pageActionIcon = pageActionHeader.createEl('span', { cls: 'bible-section-icon', text: '▼' });
+        const pageActionIcon = pageActionHeader.createEl('span', { cls: 'bible-section-icon', text: '▶' });
         pageActionHeader.createEl('span', { text: '本页操作' });
         // 标题右侧：上一章 / 下一章（符号按钮，置右，尽量小）
         const chapterNav = pageActionHeader.createDiv({ cls: 'bible-section-chapter-nav' });
@@ -16407,6 +17080,7 @@ class BibleSearchView extends ItemView {
         prevChBtn.addEventListener('click', (e) => { e.stopPropagation(); this.goReaderChapter(chapter - 1); });
         nextChBtn.addEventListener('click', (e) => { e.stopPropagation(); this.goReaderChapter(chapter + 1); });
         const pageActionBody = pageActionSection.createDiv({ cls: 'bible-action-grid' });
+        pageActionBody.style.display = 'none';
         pageActionHeader.addEventListener('click', () => {
             const isCollapsed = pageActionBody.style.display === 'none';
             pageActionBody.style.display = isCollapsed ? 'flex' : 'none';
@@ -16576,23 +17250,33 @@ class BibleSearchView extends ItemView {
         this.updateKeepCandidatesUI();
     }
 
-    // 打开 / 关闭下拉面板的统一入口：再点同一个锚点即关闭，点其它锚点则换到新锚点。
-    // build(menu, closeFn) 负责填充面板内容；关闭时同步把箭头指示回正。
-    togglePopupMenu(anchorEl, build, menuCls) {
+    // 打开 / 关闭选择面板（书卷 / 章数 / 字号）的统一入口：再点同一个锚点即关闭，点其它锚点则换到新锚点。
+    // build(panel, closeFn) 负责填充面板内容；关闭时同步把箭头指示回正。
+    // 与桌面端一样按锚点弹出下拉；移动端挂到按钮所在分区（抽屉 / 主区）并相对该分区定位。
+    togglePopupMenu(anchorEl, build, menuCls, title) {
         const prev = this._popupMenu;
-        if (prev && prev.el && prev.el.isConnected) {
-            prev.el.remove();
-            if (prev.cleanup) prev.cleanup();
+        if (prev) {
             this._popupMenu = null;
+            try {
+                if (prev.cleanup) prev.cleanup();
+                if (prev.el) prev.el.remove();
+            } catch (e) { /* 忽略 */ }
             this.setNavCaret(prev.anchor, '▼');
             // 点同一个锚点＝关闭，不再重新打开
             if (prev.anchor === anchorEl) return null;
         }
-        const menu = document.body.createEl('div', { cls: menuCls });
+        const menuDoc = getElDoc(anchorEl);
+        const menu = (menuDoc || document).createElement('div');
+        menu.className = menuCls;
         const close = () => {
             if (!menu.isConnected) return;
+            const p = this._popupMenu;
+            if (p && p.el === menu) {
+                this._popupMenu = null;
+                if (p.cleanup) p.cleanup();
+            }
+            demoteOverlayFromTopLayer(menu);
             menu.remove();
-            if (this._popupMenu && this._popupMenu.el === menu) this._popupMenu = null;
             this.setNavCaret(anchorEl, '▼');
         };
         build(menu, close);
@@ -16602,18 +17286,16 @@ class BibleSearchView extends ItemView {
             const center = activeEl.offsetTop - menu.clientHeight / 2 + activeEl.offsetHeight / 2;
             menu.scrollTop = Math.max(0, center);
         }
+        if (isMobileDeviceEnv()) mountTopLayerOverlay(menu, anchorEl);
+        else (menuDoc || document).body.appendChild(menu);
         this.positionPopupMenu(menu, anchorEl);
-        const closeHandler = (e) => {
-            if (!menu.contains(e.target)) {
-                menu.remove();
-                document.removeEventListener('click', closeHandler);
-                if (this._popupMenu && this._popupMenu.el === menu) this._popupMenu = null;
-                this.setNavCaret(anchorEl, '▼');
-            }
-        };
-        // 延后注册，避免打开面板的同一次点击立刻把它关掉
-        setTimeout(() => document.addEventListener('click', closeHandler), 0);
-        this._popupMenu = { el: menu, anchor: anchorEl, cleanup: () => document.removeEventListener('click', closeHandler) };
+        const outside = bindOverlayOutsideDismiss(
+            () => menu,
+            close,
+            (t) => !!(anchorEl && t && (t === anchorEl || (typeof anchorEl.contains === 'function' && anchorEl.contains(t)))),
+            menuDoc
+        );
+        this._popupMenu = { el: menu, anchor: anchorEl, cleanup: outside };
         this.setNavCaret(anchorEl, '▲');
         return menu;
     }
@@ -16645,7 +17327,7 @@ class BibleSearchView extends ItemView {
                     });
                 }
             }
-        }, 'bible-reader-nav-menu bible-reader-nav-menu-books');
+        }, 'bible-reader-nav-menu bible-reader-nav-menu-books', '选择书卷');
         return menu;
     }
 
@@ -16660,21 +17342,45 @@ class BibleSearchView extends ItemView {
                     this.renderReader();
                 });
             }
-        }, 'bible-reader-nav-menu bible-reader-nav-menu-chapters');
+        }, 'bible-reader-nav-menu bible-reader-nav-menu-chapters', book.fullName + '（共 ' + book.maxChapters + ' 章）');
         return menu;
     }
 
+    // 锚定定位：贴在按钮下方，渲染一帧后按实际尺寸夹回安全区（避开灵动岛 / 底部悬浮导航）
     positionPopupMenu(menu, anchorEl) {
-        const rect = anchorEl.getBoundingClientRect();
-        // 默认放在锚点下方、左对齐
-        let top = rect.bottom + 4;
-        let left = rect.left;
+        if (isMobileDeviceEnv() && anchorEl && anchorEl.getBoundingClientRect) {
+            const doc = getElDoc(anchorEl);
+            const win = getDocWin(doc);
+            const ar = anchorEl.getBoundingClientRect();
+            const vp = getViewportRect(win, doc);
+            const safe = getMobileSafeInsets(doc, win);
+            menu.style.maxWidth = Math.max(120, vp.width - safe.left - safe.right) + 'px';
+            menu.style.maxHeight = Math.max(120, vp.height - safe.top - safe.bottom - 8) + 'px';
+            let left = Math.max(safe.left, Math.min(ar.left, vp.width - safe.right - 160));
+            let top = Math.max(safe.top, ar.bottom + 6);
+            setOverlayPos(menu, left, top, doc, win);
+            requestAnimationFrame(() => {
+                if (!menu.isConnected) return;
+                const mw = menu.offsetWidth || menu.clientWidth || 0;
+                const mh = menu.offsetHeight || menu.clientHeight || 0;
+                left = Math.max(safe.left, Math.min(left, vp.width - safe.right - mw));
+                if (top + mh > vp.height - safe.bottom) {
+                    const above = ar.top - mh - 6;
+                    top = above >= safe.top ? above : Math.max(safe.top, vp.height - safe.bottom - mh);
+                }
+                setOverlayPos(menu, left, top, doc, win);
+            });
+            return;
+        }
+        const host = menu.parentNode;
+        const ar = anchorEl.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let top = ar.bottom + 4;
+        let left = ar.left;
         menu.style.top = top + 'px';
         menu.style.left = left + 'px';
-        // 渲染一帧后根据实际尺寸校正，确保不超出视口
         requestAnimationFrame(() => {
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
             const mw = menu.offsetWidth;
             const mh = menu.offsetHeight;
             if (left + mw > vw - 8) {
@@ -16682,7 +17388,7 @@ class BibleSearchView extends ItemView {
                 menu.style.left = left + 'px';
             }
             if (top + mh > vh - 8) {
-                top = Math.max(8, rect.top - mh - 4);
+                top = Math.max(8, ar.top - mh - 4);
                 menu.style.top = top + 'px';
             }
         });
@@ -16691,37 +17397,31 @@ class BibleSearchView extends ItemView {
     // target: 'reader'（阅读页） / 'search'（检索页）
     showFontSizePicker(anchorEl, target) {
         const isSearch = target === 'search';
-        const menu = document.body.createEl('div', { cls: 'bible-reader-nav-menu bible-reader-font-picker' });
-        const row = menu.createDiv({ cls: 'bible-reader-font-picker-row' });
-        const fontSmaller = row.createEl('button', { cls: 'bible-reader-font-picker-btn', text: '−', attr: { title: '缩小字体' } });
-        const fontSizeDisplay = row.createEl('span', {
-            cls: 'bible-reader-font-picker-size',
-            text: (isSearch ? this.searchFontSize : this.readerFontSize) + 'px'
-        });
-        const fontLarger = row.createEl('button', { cls: 'bible-reader-font-picker-btn', text: '+', attr: { title: '放大字体' } });
-        const updateDisplay = () => {
-            fontSizeDisplay.setText((isSearch ? this.searchFontSize : this.readerFontSize) + 'px');
-            if (isSearch) this.updateSearchFontSize();
-            else this.updateReaderFontSize();
-        };
-        fontSmaller.addEventListener('click', () => {
-            if (isSearch) this.searchFontSize = Math.max(10, this.searchFontSize - 1);
-            else this.readerFontSize = Math.max(10, this.readerFontSize - 1);
-            updateDisplay();
-        });
-        fontLarger.addEventListener('click', () => {
-            if (isSearch) this.searchFontSize = Math.min(32, this.searchFontSize + 1);
-            else this.readerFontSize = Math.min(32, this.readerFontSize + 1);
-            updateDisplay();
-        });
-        this.positionPopupMenu(menu, anchorEl);
-        const closeHandler = (e) => {
-            if (!menu.contains(e.target)) {
-                menu.remove();
-                document.removeEventListener('click', closeHandler);
-            }
-        };
-        setTimeout(() => document.addEventListener('click', closeHandler), 0);
+        const menu = this.togglePopupMenu(anchorEl, (menu) => {
+            const row = menu.createDiv({ cls: 'bible-reader-font-picker-row' });
+            const fontSmaller = row.createEl('button', { cls: 'bible-reader-font-picker-btn', text: '−', attr: { title: '缩小字体' } });
+            const fontSizeDisplay = row.createEl('span', {
+                cls: 'bible-reader-font-picker-size',
+                text: (isSearch ? this.searchFontSize : this.readerFontSize) + 'px'
+            });
+            const fontLarger = row.createEl('button', { cls: 'bible-reader-font-picker-btn', text: '+', attr: { title: '放大字体' } });
+            const updateDisplay = () => {
+                fontSizeDisplay.setText((isSearch ? this.searchFontSize : this.readerFontSize) + 'px');
+                if (isSearch) this.updateSearchFontSize();
+                else this.updateReaderFontSize();
+            };
+            fontSmaller.addEventListener('click', () => {
+                if (isSearch) this.searchFontSize = Math.max(10, this.searchFontSize - 1);
+                else this.readerFontSize = Math.max(10, this.readerFontSize - 1);
+                updateDisplay();
+            });
+            fontLarger.addEventListener('click', () => {
+                if (isSearch) this.searchFontSize = Math.min(32, this.searchFontSize + 1);
+                else this.readerFontSize = Math.min(32, this.readerFontSize + 1);
+                updateDisplay();
+            });
+        }, 'bible-reader-nav-menu bible-reader-font-picker', '字体大小');
+        return menu;
     }
 
     openReaderProjection(mode) {
@@ -16810,8 +17510,10 @@ class BibleSearchView extends ItemView {
 
             const textEl = contentRow.createDiv({ cls: 'bible-reader-verse-text' });
             textEl.style.cssText = 'flex:1;line-height:1.7;';
-            // 纲目里的经文出处可点：点出处只弹经文弹窗，不选中这一行纲目
+            // 纲目里的经文出处可点：点出处只弹经文弹窗，不选中这一行纲目；
+            // 点其余纲目文字打开整卷纲目窗口（候选框不受影响）
             this.fillItemLinkedText(textEl, '> ' + item.content, item);
+            this.plugin.bindOutlineTextClick(textEl, item);
 
             card.addEventListener('click', (e) => {
                 if (e.target === card || e.target === textEl) this.toggleReaderItemSelection(item);
@@ -17441,6 +18143,7 @@ class BibleSearchView extends ItemView {
         if (this.readerPanel) this.readerPanel.style.display = 'flex';
         if (this.readerContent) this.readerContent.empty();
         if (this.readerFixedTop) this.readerFixedTop.empty();
+        this.resetAllSectionsCollapsed();
         await this.renderChapterContent();
         this.scrollToReaderItem(item);
         this.updateFocusModeBtn();
@@ -18662,6 +19365,7 @@ class BibleDailyView extends ItemView {
     renderOutline(parent, item) {
         const line = parent.createDiv({ cls: 'bible-daily-outline-line' });
         this.fillLinkedText(line, item.content || '', item);
+        if (this.plugin && this.plugin.bindOutlineTextClick) this.plugin.bindOutlineTextClick(line, item);
     }
 
     renderVerse(parent, item) {
@@ -19534,11 +20238,13 @@ class BibleAudioPlayer {
     // ---------- 面板 ----------
     build() {
         if (this.panel) return this.panel;
+        const btn = this.plugin && typeof this.plugin.audioButtonEl === 'function' ? this.plugin.audioButtonEl() : null;
+        const doc = getElDoc(btn);
         let root = null;
-        try { root = document.createElement('div'); } catch (e) { root = null; }
+        try { root = (doc || document).createElement('div'); } catch (e) { root = null; }
         if (!root) return null;
         root.className = 'bible-audio-panel is-hidden';
-        try { document.body.appendChild(root); } catch (e) { /* 忽略 */ }
+        try { getOverlayHost(doc).appendChild(root); } catch (e) { /* 忽略 */ }
         this.panel = root;
         const el = this.el = {};
 
@@ -19724,6 +20430,7 @@ class BibleAudioPlayer {
         const root = this.build();
         if (!root) return;
         try { root.removeClass('is-hidden'); } catch (e) { /* 忽略 */ }
+        if (isMobileDeviceEnv()) mountTopLayerOverlay(root, this.plugin && typeof this.plugin.audioButtonEl === 'function' ? this.plugin.audioButtonEl() : null);
         // 让位状态跟着「有没有弹窗」重算一遍：万一上次弹窗没走到 onClose（插件重载等），
         // 也不会留下一个看不见的面板。
         this.setPanelDimmed(!!this._dialog);
@@ -19748,7 +20455,10 @@ class BibleAudioPlayer {
     }
 
     close() {
-        if (this.panel) { try { this.panel.addClass('is-hidden'); } catch (e) { /* 忽略 */ } }
+        if (this.panel) {
+            demoteOverlayFromTopLayer(this.panel);
+            try { this.panel.addClass('is-hidden'); } catch (e) { /* 忽略 */ }
+        }
         this.closeRateMenu();
         this.unbindOutside();
         if (this.plugin && typeof this.plugin.syncAudioButton === 'function') this.plugin.syncAudioButton();
@@ -19759,29 +20469,41 @@ class BibleAudioPlayer {
         else this.open();
     }
 
-    // 贴着侧边栏的「耳机」按钮弹出；窄屏退化成贴底整宽
+    // 与桌面端一致：贴着「耳机」按钮下方弹出，移动端夹在安全区内（避开灵动岛 / 底部悬浮导航）
     positionPanel() {
         const root = this.panel;
         if (!root || !root.style) return;
         const btn = this.plugin && typeof this.plugin.audioButtonEl === 'function' ? this.plugin.audioButtonEl() : null;
-        let rect = null;
-        try { rect = btn && btn.getBoundingClientRect ? btn.getBoundingClientRect() : null; }
-        catch (e) { rect = null; }
-        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
-        const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
-        if (vw <= 560) {
-            root.style.left = '8px';
-            root.style.right = '8px';
-            root.style.top = 'auto';
-            root.style.bottom = '8px';
-            root.style.width = 'auto';
+        if (isMobileDeviceEnv() && btn && btn.getBoundingClientRect) {
+            const doc = getElDoc(btn);
+            const win = getDocWin(doc);
+            const ar = btn.getBoundingClientRect();
+            const vp = getViewportRect(win, doc);
+            const safe = getMobileSafeInsets(doc, win);
+            const width = Math.min(340, Math.max(120, vp.width - safe.left - safe.right));
+            const left = Math.max(safe.left, Math.min(ar.left, vp.width - safe.right - width));
+            let top = Math.max(safe.top, ar.bottom + 8);
+            setOverlayPos(root, left, top, doc, win);
+            root.style.width = width + 'px';
+            requestAnimationFrame(() => {
+                if (!root.isConnected || root.classList.contains('is-hidden')) return;
+                const mh = root.offsetHeight || root.clientHeight || 240;
+                if (top + mh > vp.height - safe.bottom) {
+                    const above = ar.top - mh - 8;
+                    top = above >= safe.top ? above : Math.max(safe.top, vp.height - safe.bottom - mh);
+                }
+                setOverlayPos(root, left, top, doc, win);
+            });
             return;
         }
-        const width = 340;
-        let left = rect ? Math.round(rect.left) : Math.max(8, vw - width - 16);
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
+        const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+        const ar = (btn && btn.getBoundingClientRect) ? btn.getBoundingClientRect() : null;
+        const width = Math.min(340, Math.max(220, vw - 16));
+        let left = Math.round(ar ? ar.left : Math.max(8, vw - width - 16));
         left = Math.max(8, Math.min(left, vw - width - 8));
-        let top = rect ? Math.round(rect.bottom + 8) : 90;
-        if (top + 240 > vh - 8) top = Math.max(8, Math.round((rect ? rect.top : 120) - 248));
+        let top = ar ? Math.round(ar.bottom + 8) : 90;
+        if (top + 240 > vh - 8) top = Math.max(8, Math.round((ar ? ar.top : 120) - 248));
         root.style.left = left + 'px';
         root.style.top = top + 'px';
         root.style.right = 'auto';
@@ -19793,7 +20515,8 @@ class BibleAudioPlayer {
     // 被 preventDefault 的手势 / 触摸序列。
     bindOutside() {
         this.unbindOutside();
-        if (typeof document === 'undefined' || !document.addEventListener) return;
+        const doc = getElDoc(this.panel);
+        if (!doc || !doc.addEventListener) return;
         const token = this._outsideToken;
         const handler = (e) => {
             if (token !== this._outsideToken) return;
@@ -19805,19 +20528,22 @@ class BibleAudioPlayer {
             this.close();
         };
         this._outsideHandler = handler;
-        try { document.addEventListener('pointerdown', handler, true); } catch (e) { /* 忽略 */ }
-        try { document.addEventListener('mousedown', handler, true); } catch (e) { /* 忽略 */ }
-        try { document.addEventListener('touchstart', handler, true); } catch (e) { /* 忽略 */ }
+        this._outsideDoc = doc;
+        try { doc.addEventListener('pointerdown', handler, true); } catch (e) { /* 忽略 */ }
+        try { doc.addEventListener('mousedown', handler, true); } catch (e) { /* 忽略 */ }
+        try { doc.addEventListener('touchstart', handler, true); } catch (e) { /* 忽略 */ }
     }
 
     unbindOutside() {
         const h = this._outsideHandler;
+        const doc = this._outsideDoc;
         this._outsideHandler = null;
+        this._outsideDoc = null;
         this._outsideToken += 1;
-        if (!h || typeof document === 'undefined' || !document.removeEventListener) return;
-        try { document.removeEventListener('pointerdown', h, true); } catch (e) { /* 忽略 */ }
-        try { document.removeEventListener('mousedown', h, true); } catch (e) { /* 忽略 */ }
-        try { document.removeEventListener('touchstart', h, true); } catch (e) { /* 忽略 */ }
+        if (!h || !doc || !doc.removeEventListener) return;
+        try { doc.removeEventListener('pointerdown', h, true); } catch (e) { /* 忽略 */ }
+        try { doc.removeEventListener('mousedown', h, true); } catch (e) { /* 忽略 */ }
+        try { doc.removeEventListener('touchstart', h, true); } catch (e) { /* 忽略 */ }
     }
 
     destroy() {
@@ -22508,7 +23234,8 @@ class BibleSearchPlugin extends Plugin {
     async refreshTooltipNotes() {
         const reopen = this._tooltipRefresh;
         if (typeof reopen !== 'function') return;
-        if (!document.querySelector('.bible-inline-tooltip')) return;
+        if (!((this._tooltipShell && this._tooltipShell.parentNode)
+            || (typeof document !== 'undefined' && document.querySelector('.bible-inline-tooltip')))) return;
         try { await reopen(); } catch (e) { console.error('[Bible] 刷新弹窗注解失败:', e); }
     }
 
@@ -25194,6 +25921,9 @@ class BibleSearchPlugin extends Plugin {
     // 注文里大量出现「六14～15」「三23」「四43」这类只写章节不写书卷的写法，
     // 默认就是指注文所在的书卷（见 fix 4.0.8）。
     findBibleReferences(text, lastBookId, lastChapter, lastStrongChapter, dormantChapter, noteCtx, recentRefs) {
+        // 繁体经文出处（約七17 / 詩篇第二篇 / 馬太福音五章3節…）先按 1:1 归一为简体再解析；
+        // 只换字不增减长度，后续高亮 / 点击用的 start / end 偏移仍可直接切原文。
+        text = normalizeRefScript(text);
         // 恢复本（及多数中文和合本）引用中的零常写作白色圆圈「○」(U+25CB)，如「诗一○二27」；
         // 而中文数字解析只认汉字〇(U+3007)与「零」。这里统一归一为〇——两者都是单码元、长度不变，
         // 后续高亮所用字符偏移不受影响。一处归一即可覆盖全部中文数字正则。
@@ -25272,7 +26002,7 @@ class BibleSearchPlugin extends Plugin {
                     const onlyBook = BOOK_MAP[name];
                     const next = text[idx + name.length] || '';
                     if (onlyBook && name === onlyBook.fullName && name.length >= 2 &&
-                        !/[\d一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾:：章篇节]/.test(next)) {
+                        !/[\d一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾:：章篇节第]/.test(next)) {
                         pushMatch({
                             text: name, start: idx, end: idx + name.length,
                             bookId: onlyBook.id, bookName: onlyBook.fullName, bookShortName: onlyBook.shortName,
@@ -25607,7 +26337,8 @@ class BibleSearchPlugin extends Plugin {
             }
         }
         // 格式2: chapter章[第]verse节
-        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]/);
+        // 兼容「第N章 / 第N篇 / N 篇」：如「诗篇第二篇」「马太福音第5章」「诗篇 23 篇」
+        const m2 = text.slice(pos).match(/^(?:第[ \t　]*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[ \t　]*[章篇]/);
         if (m2) {
             const chapter = parseNumber(m2[1]);
             if (!isNaN(chapter) && chapter >= 1 && chapter <= book.maxChapters) {
@@ -25826,7 +26557,8 @@ class BibleSearchPlugin extends Plugin {
         // 模式D: 章节节（中文量词）。
         // 注意：必须先于“连写”模式判断，否则“十四章十九节”这类延续项
         // 会被连写解析误拆成 十:4（如“六章五十七节下，十四章十九节”）
-        const m2 = text.slice(pos).match(/^([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[章篇]/);
+        // 兼容「第N章 / 第N篇 / N 篇」：如「诗篇第二篇」「马太福音第5章」「诗篇 23 篇」
+        const m2 = text.slice(pos).match(/^(?:第[ \t　]*)?([一二三四五六七八九十百零〇壹贰叁肆伍陆柒捌玖拾]+|\d+)[ \t　]*[章篇]/);
         if (m2) {
             const chapter = parseNumber(m2[1]);
             if (!isNaN(chapter) && chapter >= 1 && chapter <= book.maxChapters) {
@@ -26705,11 +27437,15 @@ class BibleSearchPlugin extends Plugin {
 
     // 轻量弹出菜单（用于经文弹窗的「复制范围」「投影模式」选项）
     showPopupMenu(anchorEl, items) {
-        document.querySelectorAll('.bible-tooltip-menu').forEach(el => el.remove());
-        const menu = document.createElement('div');
+        const menuDoc = getElDoc(anchorEl) || (typeof document !== 'undefined' ? document : null);
+        const menuBody = (menuDoc && menuDoc.body) || (typeof document !== 'undefined' ? document.body : null);
+        try { if (menuDoc && menuDoc.querySelectorAll) menuDoc.querySelectorAll('.bible-tooltip-menu').forEach(el => el.remove()); } catch (e) { /* 忽略 */ }
+        try { if (this._tooltipMenuEl && this._tooltipMenuEl.parentNode) this._tooltipMenuEl.remove(); } catch (e) { /* 忽略 */ }
+        const menu = menuDoc.createElement('div');
+        this._tooltipMenuEl = menu;
         menu.className = 'bible-tooltip-menu';
         for (const it of items) {
-            const row = document.createElement('div');
+            const row = menuDoc.createElement('div');
             row.className = 'bible-tooltip-menu-item';
             row.textContent = it.label;
             row.addEventListener('click', (e) => {
@@ -26722,8 +27458,9 @@ class BibleSearchPlugin extends Plugin {
         }
         // 与出处弹窗 / 注解弹窗同层挂载：投影整屏时菜单若挂在 body 会被 top layer 整块盖住，
         // 表现为点「投影 / 复制」按钮没反应。有全屏元素就挂进全屏元素内部（fixed 定位不受影响）。
-        const menuMount = (typeof document !== 'undefined' && document.fullscreenElement)
-            ? document.fullscreenElement : document.body;
+        const menuMount = (menuDoc && (menuDoc.fullscreenElement || menuDoc.body))
+            || (typeof document !== 'undefined' && document.fullscreenElement)
+            || ((typeof document !== 'undefined' && document.body) ? document.body : menuBody);
         menuMount.appendChild(menu);
         // 出处弹窗每次打开/更新都被 bringFloatingToFront 抬到行内 z-index 10101+（递增），
         // 行内样式优先于 CSS 里 .bible-tooltip-menu 的固定值，菜单会被弹窗盖住。
@@ -26889,12 +27626,18 @@ class BibleSearchPlugin extends Plugin {
         this.ensureVerseIndex();
         const host = (opts && opts.host) || null;
         const depth = (opts && opts.depth) || 0;
+        // Obsidian 原生界面：侧边栏是独立 WebView（独立 document），
+        // 弹窗必须挂在触发元素所属 document，不能挂全局 document（否则跑到主窗口标签页区）
+        const tipDoc = getElDoc(host || targetEl) || (typeof document !== 'undefined' ? document : null);
+        const tipWin = getDocWin(tipDoc);
+        const tipBody = (tipDoc && tipDoc.body) || (typeof document !== 'undefined' ? document.body : null);
         let shell = host;
         if (!host) {
-            // 同一时间只显示一个弹窗
-            document.querySelectorAll('.bible-inline-tooltip').forEach(el => el.remove());
+            // 同一时间只显示一个弹窗（连同跨 WebView 残留的旧外壳）
+            try { if (tipDoc && tipDoc.querySelectorAll) tipDoc.querySelectorAll('.bible-inline-tooltip').forEach(el => el.remove()); } catch (e) { /* 忽略 */ }
+            try { if (this._tooltipShell && this._tooltipShell.parentNode) this._tooltipShell.remove(); } catch (e) { /* 忽略 */ }
             // 宿主外壳：容纳多层经文视图，位置固定不动，层切换只换内容
-            shell = document.createElement('div');
+            shell = tipDoc.createElement('div');
             shell.className = 'bible-inline-tooltip bible-inline-tooltip-host';
             shell._navStack = [];
             shell._levels = [];
@@ -26902,15 +27645,24 @@ class BibleSearchPlugin extends Plugin {
             // 经文投影整屏时覆盖层在浏览器 top layer 里，挂在 body 上的弹窗会被整块盖住。
             // 有全屏元素就挂进全屏元素内部（.bible-inline-tooltip 是 position:fixed，
             // 定位仍按视口坐标，不受影响）。
-            const tooltipMount = (typeof document !== 'undefined' && document.fullscreenElement)
-                ? document.fullscreenElement : document.body;
+            const tooltipMount = (tipDoc && tipDoc.fullscreenElement) ? tipDoc.fullscreenElement : tipBody;
             tooltipMount.appendChild(shell);
+            this._tooltipShell = shell;
+            // 与对照设置 / 下拉 / 音频面板一致：挂锚点所属 body，用 absolute + body 局部坐标，
+            // 抵消宿主 transform / 分区偏移，避免弹窗左边被主标签页区压住
+            if (isMobileDeviceEnv()) mountTopLayerOverlay(shell, targetEl);
+            ensureOpaqueOverlayBg(shell, tipDoc, tipWin);
+            // 侧边栏独立 WebView 的点击不会冒泡到主 document，外部关闭监听也要挂到它的 document
+            if (tipDoc && typeof document !== 'undefined' && tipDoc !== document && !tipDoc._bibleTooltipOutside) {
+                tipDoc._bibleTooltipOutside = true;
+                tipDoc.addEventListener('click', (evt) => this.handleTooltipOutsideClick(evt), true);
+            }
             // 按住标题行可以把这个弹窗拖到别处（层切换 / 重建内容时外壳不变，不会失效）
             this.enableTooltipDrag(shell);
             // 记住「用同一锚点重开弹窗」的入口：切换注解时正文要重新渲染，且保持当前所在的层级
             this._tooltipRefresh = async () => { await this.rebuildTooltipStack(shell); };
         }
-        const tooltip = document.createElement('div');
+        const tooltip = tipDoc.createElement('div');
         tooltip.className = 'bible-inline-tooltip bible-inline-tooltip-level';
         // 本弹窗的「引用键」：同一处经文引用共用一组候选（关闭再打开仍保留），
         // 不同引用各自独立统计，勾选顺序互不影响
@@ -27068,7 +27820,7 @@ class BibleSearchPlugin extends Plugin {
         // 抓取用户当前高亮的文字（如注解/串珠正文），点击复制时优先采用
         let _tooltipCopyText = '';
         copyBtn.addEventListener('mousedown', () => {
-            try { const s = window.getSelection(); _tooltipCopyText = s ? s.toString() : ''; } catch (_) { _tooltipCopyText = ''; }
+            try { const s = tipWin.getSelection(); _tooltipCopyText = s ? s.toString() : ''; } catch (_) { _tooltipCopyText = ''; }
         });
         const projBtn = toolbar.createEl('button', { cls: 'bible-inline-tooltip-btn bible-inline-tooltip-proj', text: '投影' });
         projBtn.title = '投影选中的内容（逐节 / 并列 / 混合）';
@@ -27109,7 +27861,7 @@ class BibleSearchPlugin extends Plugin {
                 if (t.closest('.bible-inline-ref')) return;
                 if (t.closest('.bible-note-mark')) return;
                 try {
-                    const sel = window.getSelection();
+                    const sel = tipWin.getSelection();
                     if (sel && !sel.isCollapsed && String(sel.toString() || '').trim()) return;
                 } catch (_) { /* 取不到选区就按没有选区处理 */ }
                 this.tooltipPopLevel(shell);
@@ -27133,11 +27885,7 @@ class BibleSearchPlugin extends Plugin {
             contentEl.style.fontSize = s + 'px';
             // 字体变化后尽量保持弹窗在可视区域内（多层时位置由外壳承担）
             if (shell && shell.parentElement) {
-                const r = shell.getBoundingClientRect();
-                if (r.bottom > window.innerHeight - 10) {
-                    shell.style.top = Math.max(10, window.innerHeight - r.height - 10) + 'px';
-                }
-                if (r.top < 10) shell.style.top = '10px';
+                this.clampTooltipIntoView(shell);
             }
         };
         applyFontSize(this.settings.tooltipFontSize || 14);
@@ -27576,22 +28324,26 @@ class BibleSearchPlugin extends Plugin {
 
         const doCopyText = (text, count) => {
             const done = () => new Notice('已复制 ' + count + ' 节经文');
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(text).then(done).catch(() => new Notice('复制失败'));
+            const clip = (tipWin && tipWin.navigator && tipWin.navigator.clipboard)
+                || (typeof navigator !== 'undefined' && navigator.clipboard);
+            const secure = (tipWin && tipWin.isSecureContext)
+                || (typeof window !== 'undefined' && window.isSecureContext);
+            if (clip && secure) {
+                clip.writeText(text).then(done).catch(() => new Notice('复制失败'));
             } else {
-                const ta = document.createElement('textarea');
+                const ta = tipDoc.createElement('textarea');
                 ta.value = text;
                 ta.style.position = 'fixed';
                 ta.style.left = '-9999px';
-                document.body.appendChild(ta);
+                tipBody.appendChild(ta);
                 ta.focus();
                 ta.select();
                 try {
-                    const ok = document.execCommand('copy');
-                    document.body.removeChild(ta);
+                    const ok = tipDoc.execCommand('copy');
+                    tipBody.removeChild(ta);
                     if (ok) done(); else new Notice('复制失败');
                 } catch (err) {
-                    document.body.removeChild(ta);
+                    tipBody.removeChild(ta);
                     new Notice('复制失败');
                 }
             }
@@ -27734,7 +28486,7 @@ class BibleSearchPlugin extends Plugin {
         // 浮层挂在弹窗所在的同一层，投影整屏时也不会落到 top layer 之外。环境不完整时降级为无补全。
         let searchAbbr = null;
         try {
-            const abbrMount = (shell && shell.parentNode) || (typeof document !== 'undefined' ? document.body : null);
+            const abbrMount = (shell && shell.parentNode) || tipBody;
             searchAbbr = new ProjBookAbbrSuggestion(searchInput, () => scheduleTooltipSearch(0), abbrMount, {
                 footPick: '↑↓ 选择 · Enter 补全 · Esc 取消',
                 footConfirm: '已匹配 · 输入即搜索 · Enter 确认'
@@ -27821,13 +28573,27 @@ class BibleSearchPlugin extends Plugin {
             // 首层：定位外壳（之后切换层不再移动弹窗，避免内容跳动）
             const rect = targetEl.getBoundingClientRect();
             const shellRect = shell.getBoundingClientRect();
-            let left = rect.left;
+            const vp = getViewportRect(tipWin, tipDoc);
+            const sf = isNativeChromeEnv(tipDoc) ? getMobileSafeInsets(tipDoc, tipWin) : { top: 0, bottom: 0, left: 0, right: 0 };
+            const viewEl = targetEl && targetEl.closest
+                ? (targetEl.closest('.bible-search-container') || targetEl.closest('.workspace-split') || null) : null;
+            const vis = getVisibleContentRect(tipDoc, tipWin, viewEl);
+            const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
+            const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
+            const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
+            const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 8;
+            const maxW = Math.max(1, maxRight - minLeft);
+            shell.style.maxWidth = maxW + 'px';
+            shell.style.minWidth = Math.min(200, maxW) + 'px';
+            const w = Math.min(shellRect.width || maxW, maxW);
+            const h = shellRect.height || 300;
+            let left = Math.max(rect.left, minLeft);
             let top = rect.bottom + 8;
-            if (left + shellRect.width > window.innerWidth - 20) left = window.innerWidth - shellRect.width - 20;
-            if (left < 10) left = 10;
-            if (top + shellRect.height > window.innerHeight - 20) top = rect.top - shellRect.height - 8;
-            shell.style.left = left + 'px';
-            shell.style.top = top + 'px';
+            if (left + w > maxRight) left = maxRight - w;
+            if (left < minLeft) left = minLeft;
+            if (top + h > maxBottom) top = rect.top - h - 8;
+            if (top < minTop) top = minTop;
+            setOverlayPos(shell, left, top, tipDoc, tipWin);
             shell._navStack = [level];
             shell._levels = [match];
             this.tooltipActivateLevel(shell, level);
@@ -27870,7 +28636,11 @@ class BibleSearchPlugin extends Plugin {
     handleTooltipOutsideClick(evt) {
         const t = evt && evt.target;
         if (!t || typeof t.closest !== 'function') return;
-        const shell = document.querySelector('.bible-inline-tooltip-host');
+        const evtDoc = getElDoc(t) || (typeof document !== 'undefined' ? document : null);
+        const shell = (this._tooltipShell && this._tooltipShell.parentNode
+            && (!evtDoc || getElDoc(this._tooltipShell) === evtDoc))
+            ? this._tooltipShell
+            : (evtDoc && evtDoc.querySelector ? evtDoc.querySelector('.bible-inline-tooltip-host') : null);
         const noteHost = (this._notePopupHost && this._notePopupHost.isConnected !== false)
             ? this._notePopupHost : null;
         if (!shell && !noteHost) return;
@@ -27951,17 +28721,26 @@ class BibleSearchPlugin extends Plugin {
     // 内容高度变化后，把弹窗收进可视区域
     clampTooltipIntoView(shell) {
         if (!shell || !shell.parentElement) return;
+        const d = getElDoc(shell);
+        const w = getDocWin(d);
+        const vp = getViewportRect(w, d);
+        const sf = isNativeChromeEnv(d) ? getMobileSafeInsets(d, w) : { top: 0, bottom: 0, left: 0, right: 0 };
+        const vis = getVisibleContentRect(d, w, null);
+        const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
+        const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
+        const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
+        const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 8;
+        const maxW = Math.max(1, maxRight - minLeft);
+        shell.style.maxWidth = maxW + 'px';
+        shell.style.minWidth = Math.min(200, maxW) + 'px';
         const r = shell.getBoundingClientRect();
-        let top = parseFloat(shell.style.top || '0');
-        if (!isFinite(top)) top = r.top;
-        if (r.bottom > window.innerHeight - 10) top = Math.max(10, window.innerHeight - r.height - 10);
-        if (top < 10) top = 10;
-        shell.style.top = top + 'px';
-        let left = parseFloat(shell.style.left || '0');
-        if (!isFinite(left)) left = r.left;
-        if (left + r.width > window.innerWidth - 20) left = Math.max(10, window.innerWidth - r.width - 20);
-        if (left < 10) left = 10;
-        shell.style.left = left + 'px';
+        let top = r.top;
+        if (r.bottom > maxBottom) top = Math.max(minTop, maxBottom - r.height);
+        if (top < minTop) top = minTop;
+        let left = r.left;
+        if (left + r.width > maxRight) left = Math.max(minLeft, maxRight - r.width);
+        if (left < minLeft) left = minLeft;
+        setOverlayPos(shell, left, top, d, w);
     }
 
     // 按住标题行拖动经文弹窗。绑定在外壳上（层切换 / 注解开关重建内容时外壳不变），
@@ -28012,30 +28791,42 @@ class BibleSearchPlugin extends Plugin {
                     moved = true;
                     dragEvt = ev;
                     shell.classList.add('bible-inline-tooltip-dragging');
-                    try { const sl = window.getSelection(); if (sl && sl.removeAllRanges) sl.removeAllRanges(); } catch (_) { /* 无选区 */ }
+                    try { const sl = getDocWin(getElDoc(shell)).getSelection(); if (sl && sl.removeAllRanges) sl.removeAllRanges(); } catch (_) { /* 无选区 */ }
                 }
                 ev.preventDefault();
                 // 夹在视口内，避免拖到看不见的地方
                 const w = shell.offsetWidth || start.width;
                 const h = shell.offsetHeight || start.height;
-                const left = Math.min(Math.max(6, start.left + dx), Math.max(6, window.innerWidth - w - 6));
-                const top = Math.min(Math.max(6, start.top + dy), Math.max(6, window.innerHeight - h - 6));
-                shell.style.left = left + 'px';
-                shell.style.top = top + 'px';
+                const dragWin = getDocWin(dragDoc);
+                const vp = getViewportRect(dragWin, dragDoc);
+                const sf = isNativeChromeEnv(dragDoc) ? getMobileSafeInsets(dragDoc, dragWin) : { top: 0, bottom: 0, left: 0, right: 0 };
+                const vis = getVisibleContentRect(dragDoc, dragWin, null);
+                const minLeft = Math.max(vis.left, vp.left + sf.left) + 6;
+                const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 6;
+                const minTop = Math.max(vis.top, vp.top + sf.top) + 6;
+                const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 6;
+                const left = Math.min(Math.max(minLeft, start.left + dx), Math.max(minLeft, maxRight - w));
+                const top = Math.min(Math.max(minTop, start.top + dy), Math.max(minTop, maxBottom - h));
+                setOverlayPos(shell, left, top, dragDoc, dragWin);
             };
+            const dragDoc = getElDoc(shell) || (typeof document !== 'undefined' ? document : null);
             const onUp = () => {
-                document.removeEventListener('pointermove', onMove, true);
-                document.removeEventListener('pointerup', onUp, true);
-                document.removeEventListener('pointercancel', onUp, true);
+                if (dragDoc) {
+                    dragDoc.removeEventListener('pointermove', onMove, true);
+                    dragDoc.removeEventListener('pointerup', onUp, true);
+                    dragDoc.removeEventListener('pointercancel', onUp, true);
+                }
                 shell.classList.remove('bible-inline-tooltip-dragging');
                 if (!moved) return;
                 shell._dragJustMoved = true;
                 // 兜底清除：拖动后没有产生 click 时，别让标记留到下一次点击
                 setTimeout(() => { shell._dragJustMoved = false; }, 0);
             };
-            document.addEventListener('pointermove', onMove, true);
-            document.addEventListener('pointerup', onUp, true);
-            document.addEventListener('pointercancel', onUp, true);
+            if (dragDoc) {
+                dragDoc.addEventListener('pointermove', onMove, true);
+                dragDoc.addEventListener('pointerup', onUp, true);
+                dragDoc.addEventListener('pointercancel', onUp, true);
+            }
             // 触屏不要吞掉双击跳转的判定，只在不点出处文字时阻止默认滚动
             if (!onRefText && e.pointerType !== 'touch') e.preventDefault();
         });
@@ -28110,17 +28901,295 @@ class BibleSearchPlugin extends Plugin {
     }
 
     removeCurrentTooltip() {
-        // 先清理各层搜索框的短拼下拉（挂在 body 上，不会随弹窗 DOM 一起移除）
+        const shells = [];
         try {
-            const host = document.querySelector('.bible-inline-tooltip-host');
+            if (this._tooltipShell) shells.push(this._tooltipShell);
+            if (typeof document !== 'undefined' && document.querySelectorAll) {
+                document.querySelectorAll('.bible-inline-tooltip-host').forEach(el => {
+                    if (shells.indexOf(el) < 0) shells.push(el);
+                });
+            }
+        } catch (e) { /* 忽略 */ }
+        // 先清理各层搜索框的短拼下拉（挂在 body 上，不会随弹窗 DOM 一起移除）
+        for (const host of shells) {
             for (const lv of ((host && host._navStack) || [])) {
                 if (lv && lv.abbr) { try { lv.abbr.destroy(); } catch (e) { /* 忽略 */ } }
             }
+        }
+        for (const host of shells) {
+            try { if (host.parentNode) host.remove(); } catch (e) { /* 忽略 */ }
+        }
+        try {
+            if (typeof document !== 'undefined' && document.querySelectorAll) {
+                document.querySelectorAll('.bible-inline-tooltip').forEach(el => el.remove());
+            }
         } catch (e) { /* 忽略 */ }
-        document.querySelectorAll('.bible-inline-tooltip').forEach(el => el.remove());
+        try { if (this._tooltipMenuEl && this._tooltipMenuEl.parentNode) this._tooltipMenuEl.remove(); } catch (e) { /* 忽略 */ }
+        this._tooltipShell = null;
+        this._tooltipMenuEl = null;
         this.currentTooltipProjector = null;
         this._syncNotesToolbar = null;
         this._tooltipRefresh = null;
+    }
+
+    // 点击纲目正文（不含被识别成经文出处的字，也不含候选框）：打开整卷纲目窗口
+    bindOutlineTextClick(el, item) {
+        if (!el || !item || item.type !== 'outline' || el._bibleOutlineBound) return;
+        el._bibleOutlineBound = true;
+        el.classList.add('bible-outline-text-clickable');
+        el.addEventListener('click', (e) => {
+            const t = e && e.target;
+            // 被识别为经文出处的字照旧弹经文窗（其自身也会 stopPropagation）
+            if (t && typeof t.closest === 'function' && t.closest('.bible-inline-ref')) return;
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            this.openBookOutlineWindow(el, item);
+        });
+    }
+
+    closeBookOutlineWindow() {
+        const win = this._bookOutlineWindow;
+        this._bookOutlineWindow = null;
+        if (win && win._unbindOutside) { try { win._unbindOutside(); } catch (e) { /* 忽略 */ } }
+        if (win && win._unbindDrag) { try { win._unbindDrag(); } catch (e) { /* 忽略 */ } }
+        if (win && win._unbindLayout) { try { win._unbindLayout(); } catch (e) { /* 忽略 */ } }
+        if (win && win.parentNode) win.remove();
+    }
+
+    // 取整卷全部纲目，并算出每条的层级与应跳转的经节
+    buildBookOutlineList(item) {
+        const all = this.allItems || [];
+        const primary = item.versionKey || (this.getPrimaryVersionKey ? this.getPrimaryVersionKey() : 'CRV');
+        const versions = [primary];
+        for (const i of all) {
+            if (i.bookId === item.bookId && i.type === 'outline' && versions.indexOf(i.versionKey) < 0) versions.push(i.versionKey);
+        }
+        let outlines = [], bookItems = [];
+        for (const vk of versions) {
+            bookItems = all.filter(i => i.versionKey === vk && i.bookId === item.bookId);
+            outlines = bookItems.filter(i => i.type === 'outline');
+            if (outlines.length) break;
+        }
+        outlines.sort((a, b) => (Number(a.lineIndex) || 0) - (Number(b.lineIndex) || 0));
+        const verses = bookItems.filter(i => i.type === 'verse' && typeof i.lineIndex === 'number')
+            .sort((a, b) => a.lineIndex - b.lineIndex);
+        const levels = outlineLevelsFor(outlines);
+        return outlines.map((o, idx) => {
+            const target = findOutlineTargetVerse(o, verses);
+            const fallbackV = Number((String(o.content || '').match(/(\d{1,3})\s*[～~]/) || [])[1]) || 1;
+            return {
+                item: o,
+                level: levels[idx],
+                target: target || { chapter: o.chapter || 1, verse: fallbackV, lineIndex: null }
+            };
+        });
+    }
+
+    openBookOutlineWindow(anchorEl, item) {
+        const doc = getElDoc(anchorEl) || (typeof document !== 'undefined' ? document : null);
+        if (!doc || !doc.body) return null;
+        const win = getDocWin(doc);
+        this.closeBookOutlineWindow();
+        const rows = this.buildBookOutlineList(item);
+        if (!rows.length) { new Notice('当前经文数据没有纲目'); return null; }
+        const book = BOOK_ID_MAP[item.bookId] || {};
+        const mk = (cls, text) => {
+            const e = doc.createElement('div');
+            if (cls) e.className = cls;
+            if (text != null) e.textContent = String(text);
+            return e;
+        };
+        const shell = mk('bible-outline-window');
+        mountTopLayerOverlay(shell, anchorEl);
+        this.bringFloatingToFront(shell);
+        const head = mk('bible-outline-window-header');
+        head.appendChild(mk('bible-outline-window-title', (book.fullName || item.bookFullName || '圣经') + ' 纲目'));
+        head.appendChild(mk('bible-outline-window-count', rows.length + ' 条'));
+        const closeBtn = mk('bible-outline-window-close', '×');
+        closeBtn.title = '关闭';
+        head.appendChild(closeBtn);
+        shell.appendChild(head);
+
+        const filter = doc.createElement('input');
+        filter.className = 'bible-outline-window-filter';
+        filter.type = 'text';
+        filter.placeholder = '搜索纲目…';
+        shell.appendChild(filter);
+
+        const list = mk('bible-outline-window-list');
+        shell.appendChild(list);
+
+        const renderList = () => {
+            const q = String(filter.value || '').trim().toLowerCase();
+            while (list.firstChild) list.removeChild(list.firstChild);
+            let shown = 0;
+            for (const row of rows) {
+                if (q && String(row.item.content || '').toLowerCase().indexOf(q) < 0) continue;
+                const el = mk('bible-outline-row' + (row.item.lineIndex === item.lineIndex ? ' is-current' : ''), row.item.content);
+                el.style.paddingLeft = (8 + row.level * 16) + 'px';
+                el.setAttribute('data-level', String(row.level));
+                el.setAttribute('data-line-index', String(row.item.lineIndex));
+                el.addEventListener('click', (e) => {
+                    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+                    this.closeBookOutlineWindow();
+                    this.jumpToOutlineTarget(item.bookId, row.target);
+                });
+                list.appendChild(el);
+                shown++;
+            }
+            if (!shown) list.appendChild(mk('bible-outline-window-empty', '没有匹配的纲目'));
+        };
+        renderList();
+        filter.addEventListener('input', renderList);
+        filter.addEventListener('keydown', (e) => {
+            if (!e) return;
+            e.stopPropagation();
+            if (e.key === 'Escape') { e.preventDefault(); this.closeBookOutlineWindow(); }
+        });
+        closeBtn.addEventListener('click', (e) => {
+            if (shell._dragJustMoved) return;
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            this.closeBookOutlineWindow();
+        });
+        shell.addEventListener('keydown', (e) => {
+            if (e && e.key === 'Escape') { e.stopPropagation(); this.closeBookOutlineWindow(); }
+        });
+
+        const rect = anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: 0, top: 0, bottom: 0, right: 0 };
+        const viewEl = anchorEl.closest
+            ? (anchorEl.closest('.bible-search-container') || anchorEl.closest('.workspace-split') || null) : null;
+        const mobile = isMobileDeviceEnv();
+        const bounds = () => {
+            const vp = getViewportRect(win, doc);
+            const sf = isNativeChromeEnv(doc) ? getMobileSafeInsets(doc, win) : { top: 0, bottom: 0, left: 0, right: 0 };
+            // 按锚点所属分区定界：侧边栏点开的窗口留在侧边栏，主标签页按整个主区给足宽度
+            const vis = getAnchorVisibleRect(doc, win, anchorEl);
+            const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
+            const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
+            const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
+            const maxBottom = Math.min(vis.bottom, vp.top + vp.height - sf.bottom) - 8;
+            return {
+                minLeft, maxRight, minTop, maxBottom,
+                maxW: Math.max(1, maxRight - minLeft),
+                maxH: Math.max(1, maxBottom - minTop)
+            };
+        };
+        const applyBounds = () => {
+            const b = bounds();
+            // 移动端尽量铺满可见宽度（最多 560），桌面端保持紧凑并贴近锚点；
+            // 高度必须显式设定，否则 189 条纲目会把 flex 列表撑到 maxHeight 而超出屏幕。
+            const w = Math.min(mobile ? 560 : 480, b.maxW);
+            const h = Math.min(mobile ? 480 : 420, b.maxH);
+            shell.style.width = Math.round(w) + 'px';
+            shell.style.minWidth = Math.min(240, b.maxW) + 'px';
+            shell.style.maxWidth = Math.round(b.maxW) + 'px';
+            shell.style.height = Math.round(h) + 'px';
+            shell.style.maxHeight = Math.round(b.maxH) + 'px';
+            let left, top;
+            if (shell._dragOffset) {
+                left = b.minLeft + shell._dragOffset.left;
+                top = b.minTop + shell._dragOffset.top;
+            } else {
+                left = mobile ? (b.minLeft + (b.maxW - w) / 2) : Math.max(rect.left, b.minLeft);
+                top = rect.bottom + 8;
+                if (top + h > b.maxBottom) top = rect.top - h - 8;
+            }
+            if (left + w > b.maxRight) left = b.maxRight - w;
+            if (left < b.minLeft) left = b.minLeft;
+            if (top + h > b.maxBottom) top = Math.max(b.minTop, b.maxBottom - h);
+            if (top < b.minTop) top = b.minTop;
+            shell._bounds = { w, h, left, top, minLeft: b.minLeft, maxRight: b.maxRight, minTop: b.minTop, maxBottom: b.maxBottom };
+            setOverlayPos(shell, left, top, doc, win);
+        };
+        applyBounds();
+        // 标题栏支持拖动；监听挂在锚点所属 win（原生界面侧边栏是独立 WebView），拖动后夹在可见区内
+        let drag = null;
+        const onDragDown = (e) => {
+            if (!e || (e.button !== 0 && e.pointerType === 'mouse')) return;
+            if (e.target && e.target.closest && e.target.closest('.bible-outline-window-close, input')) return;
+            const r = shell.getBoundingClientRect ? shell.getBoundingClientRect() : { left: 0, top: 0 };
+            drag = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, moved: false };
+            try { if (shell.setPointerCapture && e.pointerId != null) shell.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+            if (e.preventDefault) e.preventDefault();
+        };
+        const onDragMove = (e) => {
+            if (!drag || !e || typeof e.clientX !== 'number') return;
+            const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+            if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+            drag.moved = true;
+            const b = bounds();
+            const w = Math.min(mobile ? 560 : 480, b.maxW);
+            const h = Math.min(mobile ? 480 : 420, b.maxH);
+            const left = Math.max(b.minLeft, Math.min(b.maxRight - w, drag.left + dx));
+            const top = Math.max(b.minTop, Math.min(b.maxBottom - h, drag.top + dy));
+            shell._dragOffset = { left: left - b.minLeft, top: top - b.minTop };
+            setOverlayPos(shell, left, top, doc, win);
+            if (e.preventDefault) e.preventDefault();
+        };
+        const onDragUp = () => {
+            if (!drag) return;
+            const moved = drag.moved;
+            drag = null;
+            if (moved) {
+                shell._dragJustMoved = true;
+                setTimeout(() => { shell._dragJustMoved = false; }, 0);
+            }
+        };
+        head.addEventListener('pointerdown', onDragDown);
+        try {
+            if (win && win.addEventListener) {
+                win.addEventListener('pointermove', onDragMove, true);
+                win.addEventListener('pointerup', onDragUp, true);
+                win.addEventListener('pointercancel', onDragUp, true);
+            }
+        } catch (e) { /* 忽略 */ }
+        shell._unbindDrag = () => {
+            try { head.removeEventListener('pointerdown', onDragDown); } catch (e) { /* 忽略 */ }
+            try {
+                if (win && win.removeEventListener) {
+                    win.removeEventListener('pointermove', onDragMove, true);
+                    win.removeEventListener('pointerup', onDragUp, true);
+                    win.removeEventListener('pointercancel', onDragUp, true);
+                }
+            } catch (e) { /* 忽略 */ }
+        };
+        // 所在界面（窗口、侧边栏、虚拟视口、原生界面抽屉）变化时实时重算尺寸与位置
+        const relayout = () => { if (shell.isConnected) applyBounds(); };
+        const layoutCleanups = [];
+        try {
+            if (win && win.addEventListener) {
+                win.addEventListener('resize', relayout);
+                layoutCleanups.push(() => win.removeEventListener('resize', relayout));
+            }
+            const vv = win && win.visualViewport;
+            if (vv && vv.addEventListener) {
+                vv.addEventListener('resize', relayout);
+                vv.addEventListener('scroll', relayout);
+                layoutCleanups.push(() => { vv.removeEventListener('resize', relayout); vv.removeEventListener('scroll', relayout); });
+            }
+            const RO = (win && win.ResizeObserver) || (typeof ResizeObserver === 'function' ? ResizeObserver : null);
+            if (RO && doc.body) {
+                const ro = new RO(relayout);
+                ro.observe(doc.body);
+                if (viewEl) ro.observe(viewEl);
+                layoutCleanups.push(() => { try { ro.disconnect(); } catch (e) { /* 忽略 */ } });
+            }
+        } catch (e) { /* 忽略 */ }
+        shell._unbindLayout = () => {
+            for (const fn of layoutCleanups) { try { fn(); } catch (e) { /* 忽略 */ } }
+        };
+        shell._unbindOutside = bindOverlayOutsideDismiss(shell, () => this.closeBookOutlineWindow(), null, doc);
+        this._bookOutlineWindow = shell;
+        return shell;
+    }
+
+    jumpToOutlineTarget(bookId, target) {
+        return this.jumpToBibleReader({
+            bookId: bookId,
+            chapter: target.chapter || 1,
+            verse: target.verse || 1,
+            lineIndex: target.lineIndex != null ? target.lineIndex : null,
+            allRefs: [{ chapter: target.chapter || 1, verse: target.verse || 1 }]
+        });
     }
 
     async jumpToBibleReader(match) {
@@ -28143,6 +29212,10 @@ class BibleSearchPlugin extends Plugin {
         if (view.readerContent) view.readerContent.empty();
         if (view.readerFixedTop) view.readerFixedTop.empty();
         await view.renderChapterContent();
+        if (match.lineIndex != null && view.scrollToReaderItem) {
+            view.scrollToReaderItem({ lineIndex: match.lineIndex });
+            return;
+        }
         const firstRef = match.allRefs[0];
         if (firstRef.verse) {
             const item = this.allItems.find(i => i.versionKey === this.getPrimaryVersionKey() && i.bookId === match.bookId && i.chapter === firstRef.chapter && i.verse === firstRef.verse && i.type === 'verse');

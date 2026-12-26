@@ -1,5 +1,14 @@
 /* ==================== 圣经检索插件样式 ==================== */
 
+/* 移动端浮层统一挂 document.body + absolute 坐标换算，不使用 Popover API：
+   body 上能继承 Obsidian 主题变量（--background-primary），避免弹窗背景透明。 */
+
+/* 触屏上把书卷 / 章数选项的点击区域加大（弹出方式仍与桌面端一致）。 */
+@media (max-width: 600px) {
+    .bible-reader-nav-menu-chip { padding: 9px 0; font-size: 14px; }
+    .bible-reader-nav-menu-item { padding: 7px 8px; font-size: 14px; }
+}
+
 /* 主色变量：容器内的控件与挂在 body 上的浮层（书卷/章数下拉、字体选择）共用。
    浮层不在 .bible-search-container 里，必须单独给一份，否则取不到变量。 */
 .bible-search-container,
@@ -860,6 +869,17 @@
 }
 
 /* ===== 全窗口投影 ===== */
+/* 移动端投影期间隐藏 Obsidian 抽屉 / 原生导航兜底层（原生界面另由投影根元素上的
+   data-covers-native-chrome 通知宿主自己收起侧栏与原生顶/底栏）。与 Hymns 一致：
+   不直接调 mobileNavbar.hideNavigation 等原生消息，避免 iOS 原生层闪退。 */
+body.bible-proj-on .app-container .workspace-drawer,
+body.bible-proj-on .workspace-drawer,
+body.bible-proj-on .workspace-drawer-backdrop,
+body.bible-proj-on .workspace-drawer-navbar-backdrop,
+body.bible-proj-on .mobile-navbar,
+body.bible-proj-on .status-bar {
+    display: none;
+}
 .bible-projection-fullscreen {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
@@ -3342,6 +3362,100 @@ body .bible-projection-fullscreen textarea::placeholder {
 .theme-dark .bible-inline-ref {
     --bible-accent: #4ecdc4;
 }
+
+/* 整卷纲目窗口：点击纲目正文弹出，按层级缩进、可筛选、点条目跳对应经文 */
+.bible-outline-window {
+    --bible-accent: #1f7a6f;
+    --bible-accent-hover: #16645b;
+    --text-on-accent: #ffffff;
+    position: fixed;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    max-width: 560px;
+    min-width: 0;
+    text-align: left;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    border: 1px solid var(--bible-accent);
+    border-radius: 8px;
+    box-shadow: 0 4px 24px rgba(0,0,0,0.15);
+    font-size: 13px;
+    line-height: 1.6;
+    overflow: hidden;
+    animation: bible-tooltip-fade-in 0.15s ease;
+}
+.theme-dark .bible-outline-window {
+    --bible-accent: #4ecdc4;
+    --bible-accent-hover: #3dbdb4;
+}
+.bible-outline-window-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--background-secondary);
+    border-bottom: 1px solid var(--background-modifier-border);
+    cursor: grab;
+    touch-action: none;
+}
+.bible-outline-window-header:active { cursor: grabbing; }
+.bible-outline-window-title {
+    flex: 1;
+    font-weight: 600;
+    color: var(--text-normal);
+}
+.bible-outline-window-count {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.bible-outline-window-close {
+    cursor: pointer;
+    padding: 0 6px;
+    font-size: 16px;
+    line-height: 1.2;
+    color: var(--text-muted);
+}
+.bible-outline-window-close:hover { color: var(--text-normal); }
+.bible-outline-window-filter {
+    margin: 8px 10px 4px;
+    padding: 4px 8px;
+    width: calc(100% - 20px);
+    box-sizing: border-box;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    font-size: 13px;
+}
+.bible-outline-window-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    text-align: left;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 8px 10px;
+}
+.bible-outline-row {
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text-normal);
+    word-break: break-word;
+}
+.bible-outline-row:hover,
+.bible-outline-row.is-current {
+    background: var(--background-modifier-hover);
+    color: var(--text-accent);
+}
+.bible-outline-window-empty {
+    padding: 16px 8px;
+    text-align: center;
+    color: var(--text-muted);
+}
+/* 纲目正文可点提示：出处与候选框保持原样 */
+.bible-outline-text-clickable { cursor: pointer; }
 
 @keyframes bible-tooltip-fade-in {
     from { opacity: 0; transform: translateY(-4px); }
