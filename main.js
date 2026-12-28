@@ -1674,6 +1674,13 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.5.1': `## [6.5.1] - 2026-12-28
+
+### 修复
+- **移动端搜索框按确定键收起输入法**：经文投影顶部搜索框、经文出处识别弹窗搜索框、经文检索页搜索框，在手机上打完字按键盘「确定 / 搜索」键（回车）后，软键盘自动收起，让出屏幕给结果与经文；输入内容与检索结果保持不变，投影搜索框确认后焦点交还投影画面。桌面端不改变原有操作，输入法组字过程中不抢收键盘，短拼补全下拉接管回车（选候选）时不受影响。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.5.0': `## [6.5.0] - 2026-12-28
 
 ### 新增
@@ -5757,6 +5764,19 @@ function isMobileDeviceEnv() {
     return false;
 }
 
+// 移动端搜索框按「确定 / 搜索」键（Enter）后收起软键盘：只让输入框失焦，
+// 输入值与结果保持不变；需要时把焦点交还调用方给出的容器（如投影层）。
+// 桌面端不处理，避免连续检索时焦点被打断。
+function dismissSearchKeyboard(input, fallbackFocus) {
+    if (!isMobileDeviceEnv()) return false;
+    if (!input || typeof input.blur !== 'function') return false;
+    try { input.blur(); } catch (err) { /* 忽略 */ }
+    if (typeof fallbackFocus === 'function') {
+        try { fallbackFocus(); } catch (err) { /* 忽略 */ }
+    }
+    return true;
+}
+
 // ==================== 移动端浮层：锚点文档（el.doc / el.win）+ body 坐标换算 ====================
 // Obsidian 1.16+ 原生界面（body.has-native-chrome）下，手机侧边栏运行在独立 WebView：
 //   · 侧边栏有自己的 document，用全局 document 挂浮层会跑到主窗口标签页区；
@@ -7313,6 +7333,8 @@ class BibleProjectionOverlay {
             if (e.key === 'Enter') {
                 if (e.preventDefault) e.preventDefault();
                 if (e.stopPropagation) e.stopPropagation();
+                // 移动端：确定键确认投影后立刻收起软键盘，把屏幕还给经文
+                if (!e.isComposing) dismissSearchKeyboard(input, () => self.focusProjection(true));
                 confirm();
             } else if (e.key === 'Escape') {
                 if (e.preventDefault) e.preventDefault();
@@ -7412,7 +7434,10 @@ class BibleProjectionOverlay {
             } catch (err) { tried = false; /* 环境不支持合成事件时走下面的兜底 */ }
             finally { this._enterLongPressBypass = false; }
             // dispatchEvent 返回 false 只是表示 handler 调了 preventDefault，不能当作「没派发」
-            if (!tried && this.quickSearchInput) this.projectQuery(this.quickSearchInput.value);
+            if (!tried && this.quickSearchInput) {
+                dismissSearchKeyboard(this.quickSearchInput, () => this.focusProjection(true));
+                this.projectQuery(this.quickSearchInput.value);
+            }
             return;
         }
         if (ae && ae.tagName === 'BUTTON' && ae.closest && ae.closest('.bible-projection-fullscreen')) {
@@ -15880,6 +15905,21 @@ class BibleSearchView extends ItemView {
         return compares;
     }
 
+    // 检索页搜索框回车：桌面端同原先一样触发检索；移动端检索同时收起软键盘
+    bindSearchInputKeydown() {
+        const input = this.searchInput;
+        if (!input || typeof input.addEventListener !== 'function' || input._bibleSearchKeyBound) return;
+        input._bibleSearchKeyBound = true;
+        input.addEventListener('keydown', (e) => {
+            // 补全下拉打开时，方向键 / Enter / Tab / Esc 先给它用；关闭后 Enter 恢复查询
+            if (this.handleAbbrSuggestionKey(e)) return;
+            if (e.key === 'Enter') {
+                this.performSearch();
+                if (!e.isComposing) dismissSearchKeyboard(input);
+            }
+        });
+    }
+
     buildSearchTab() {
         this.searchPanel = this.container.createDiv({ cls: 'bible-tab-panel' });
 
@@ -16091,11 +16131,7 @@ class BibleSearchView extends ItemView {
         this.resultsContainer = this.searchScrollArea.createDiv({ cls: 'bible-results-list' });
         this.resultsContainer.createEl('div', { cls: 'bible-empty-state', text: '请输入检索内容' });
 
-        this.searchInput.addEventListener('keydown', (e) => {
-            // 补全下拉打开时，方向键 / Enter / Tab / Esc 先给它用；关闭后 Enter 恢复查询
-            if (this.handleAbbrSuggestionKey(e)) return;
-            if (e.key === 'Enter') this.performSearch();
-        });
+        this.bindSearchInputKeydown();
         this.searchInput.addEventListener('input', (e) => {
             this.refreshAbbrSuggestion(e);
             this.scheduleRealTimeSearch();
@@ -29063,8 +29099,12 @@ class BibleSearchPlugin extends Plugin {
             e.stopPropagation();
             // 补全打开时方向键 / Enter / Tab / Esc 先归它用
             if (searchAbbr && searchAbbr.handleKey(e)) return;
-            if (e.key === 'Enter') { e.preventDefault(); runTooltipSearch(); }
-            else if (e.key === 'Escape') {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                runTooltipSearch();
+                // 移动端：出处识别弹窗里按确定键后收起软键盘，弹窗与结果保留
+                if (!e.isComposing) dismissSearchKeyboard(searchInput);
+            } else if (e.key === 'Escape') {
                 e.preventDefault();
                 searchInput.value = '';
                 if (searchAbbr) searchAbbr.close();
