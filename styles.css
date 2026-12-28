@@ -3437,12 +3437,13 @@ body .bible-projection-fullscreen textarea::placeholder {
     padding: 4px 8px 10px;
 }
 .bible-outline-row {
-    padding: 4px 6px;
+    padding: var(--bible-outline-row-pad, 4px) 6px;
     border-radius: 4px;
     cursor: pointer;
     text-align: left;
     color: var(--text-normal);
     word-break: break-word;
+    font-size: var(--bible-outline-row-font, 13px);
 }
 .bible-outline-row:hover,
 .bible-outline-row.is-current {
@@ -3454,8 +3455,59 @@ body .bible-projection-fullscreen textarea::placeholder {
     text-align: center;
     color: var(--text-muted);
 }
-/* 纲目正文可点提示：出处与候选框保持原样 */
+/* 纲目正文可点提示：出处与候选框保持原样；内联命中区只覆盖文字本身，
+   点这一行其余空白处不会误开整卷纲目窗口 */
+.bible-outline-text-hit { display: inline; }
 .bible-outline-text-clickable { cursor: pointer; }
+
+/* 投影里打开的整卷纲目窗口：挂在投影覆盖层内，配色跟随投影主题；
+   条目字号由 --bible-outline-row-font 按投影注解弹窗的字号设置缩放 */
+.bible-projection-fullscreen .bible-outline-window {
+    background: var(--bp-menu-bg, #211d38);
+    color: var(--bp-menu-fg, #f3f4f6);
+    border: 1px solid var(--bp-menu-border, rgba(255, 255, 255, 0.32));
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+    font-family: inherit;
+    -webkit-app-region: no-drag;
+}
+.bible-projection-fullscreen .bible-outline-window-header {
+    background: var(--bp-bar-bg, rgba(0, 0, 0, 0.2));
+    border-bottom: 1px solid var(--bp-bar-border, var(--bp-menu-border, rgba(255, 255, 255, 0.2)));
+}
+.bible-projection-fullscreen .bible-outline-window-title {
+    color: var(--bp-menu-title, var(--bp-menu-fg, #f3f4f6));
+}
+.bible-projection-fullscreen .bible-outline-window-count,
+.bible-projection-fullscreen .bible-outline-window-close {
+    color: var(--bp-menu-fg, #f3f4f6);
+    -webkit-text-fill-color: var(--bp-menu-fg, #f3f4f6);
+    opacity: 0.75;
+}
+.bible-projection-fullscreen .bible-outline-window-close:hover { opacity: 1; }
+.bible-projection-fullscreen .bible-outline-window-filter {
+    background: var(--bp-input-bg, var(--bp-menu-bg, #211d38));
+    color: var(--bp-input-fg, var(--bp-menu-fg, #f3f4f6));
+    -webkit-text-fill-color: var(--bp-input-fg, var(--bp-menu-fg, #f3f4f6));
+    border-color: var(--bp-input-border, var(--bp-menu-border, rgba(255, 255, 255, 0.32)));
+}
+.bible-projection-fullscreen .bible-outline-window-filter::placeholder {
+    color: var(--bp-placeholder, var(--bp-menu-hint, rgba(255, 255, 255, 0.66)));
+    opacity: 0.85;
+}
+.bible-projection-fullscreen .bible-outline-row {
+    color: var(--bp-outline, var(--bp-menu-fg, #f3f4f6));
+    -webkit-text-fill-color: var(--bp-outline, var(--bp-menu-fg, #f3f4f6));
+}
+.bible-projection-fullscreen .bible-outline-row:hover,
+.bible-projection-fullscreen .bible-outline-row.is-current {
+    background: var(--bp-menu-hover, var(--bp-btn-bg, rgba(127, 127, 127, 0.2)));
+    color: var(--bp-accent, var(--bp-menu-fg, #f3f4f6));
+    -webkit-text-fill-color: var(--bp-accent, var(--bp-menu-fg, #f3f4f6));
+}
+.bible-projection-fullscreen .bible-outline-window-empty {
+    color: var(--bp-menu-fg, #f3f4f6);
+    opacity: 0.72;
+}
 
 @keyframes bible-tooltip-fade-in {
     from { opacity: 0; transform: translateY(-4px); }

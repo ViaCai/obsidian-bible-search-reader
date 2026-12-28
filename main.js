@@ -1674,6 +1674,19 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.5.0': `## [6.5.0] - 2026-12-28
+
+### 新增
+- **投影里点击纲目文字打开整卷纲目窗口**：经文投影中的纲目正文可直接点击（被识别为经文出处的字仍弹出经文窗），打开该卷整卷纲目窗口；条目字号跟随投影注解弹窗的字号设置，配色随投影主题，展开位置与注解弹窗一致（投影区域内居中），标题栏可拖动，窗口内可按关键词筛选、条目按层级缩进。
+- **投影纲目窗口点条目跳到该卷经文投影**：点击纲目条目后切到该卷书的整卷经文投影，并把所点击的纲目顶到内容区第一条高亮显示，下方接着是该纲目领起的经文；当前投影是关键词检索结果、别的书卷或零散经文时，自动切换为该卷整卷经文投影再定位。按返回（Z / 返回按钮）可回到点纲目前的投影内容、页码与滚动位置。
+
+### 修复
+- **只点到纲目文字本身才打开纲目窗口**：纲目正文内容包进内联命中区，点这一行其余空白处不再误开窗口。
+- **非投影界面的纲目跳转仍留在阅读面板**：侧边栏检索 / 阅读页、三旧一新、经文识别弹窗里打开的纲目窗口，点条目时不再被带进投影，而是在阅读面板打开该纲目所在章，并把所点击的纲目顶到内容区第一条高亮；章末纲目按纲目自身所在章打开，纲目被隐藏或找不到时才退回定位目标经节。
+- **投影纲目窗口不再干扰投影快捷键**：纲目窗口打开时 Esc 只关窗口，筛选框内可正常输入，其余按键不会误触发投影翻页 / 切换；换页或重绘时自动收起旧窗口。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.4.9': `## [6.4.9] - 2026-12-27
 
 ### 新增
@@ -6201,6 +6214,195 @@ function findOutlineTargetVerse(outline, sortedVerses) {
     }
     return sortedVerses[lo] || null;
 }
+// ===== 纲目文字命中区 & 纲目条目跳转范围 =====
+// 纲目内容包进内联 span：只有点到文字本身才触发点击，块级容器铺满整行，
+// 点到行尾 / 行间空白处不会再误开整卷纲目窗口。
+function wrapOutlineTextHit(el) {
+    if (!el) return null;
+    if (el._bibleOutlineHit) return el._bibleOutlineHit;
+    const doc = (el.ownerDocument && typeof el.ownerDocument.createElement === 'function')
+        ? el.ownerDocument
+        : (typeof document !== 'undefined' ? document : null);
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    try {
+        const hit = doc.createElement('span');
+        hit.className = 'bible-outline-text-hit';
+        // 先拍下子节点快照再逐个搬进命中区：真机 DOM 的 appendChild 会把节点从旧父节点移走，
+        // 极简测试桩不会，用快照 + 显式 removeChild 两边都安全。
+        const kids = [];
+        const list = (el.childNodes && el.childNodes.length) ? el.childNodes : el.children;
+        if (list) for (let i = 0; i < list.length; i++) kids.push(list[i]);
+        for (const k of kids) {
+            try { if (typeof el.removeChild === 'function') el.removeChild(k); } catch (e) { /* 忽略 */ }
+            hit.appendChild(k);
+        }
+        el.appendChild(hit);
+        el._bibleOutlineHit = hit;
+        return hit;
+    } catch (e) { return null; }
+}
+
+// 给投影里渲染出的条目带上经节标识，供「纲目点条目 → 在当前投影中定位经节」用。
+function tagProjItemEl(el, item) {
+    if (!el || !el.dataset || !item) return el;
+    try {
+        if (item.bookId != null) el.dataset.projBookId = String(item.bookId);
+        if (item.chapter != null) el.dataset.projChapter = String(item.chapter);
+        if (item.verse != null) el.dataset.projVerse = String(item.verse);
+        if (item.lineIndex != null) el.dataset.projLineIndex = String(item.lineIndex);
+        if (item.part != null) el.dataset.projPart = String(item.part);
+        el.dataset.projType = String(item.type || '');
+    } catch (e) { /* 忽略 */ }
+    return el;
+}
+
+// 纲目条目末尾标注的经节范围（如「一3～14」「7～12」「1～2，7～8，13」「四17～五21」）：
+// 解析成 [{ ch, v, chEnd, vEnd }]，用于点纲目时投影整段经文而不是只投一节。
+const OUTLINE_CN_NUM = '[一二三四五六七八九十百零〇两]+';
+function outlineBookShortNames() {
+    return BIBLE_BOOKS.map(b => b.shortName).filter(Boolean).sort((a, b) => b.length - a.length);
+}
+function parseOutlineCnOrDigit(src) {
+    const s = String(src || '');
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    return outlineCnNumber(s);
+}
+function outlineTailRefText(content) {
+    let s = String(content == null ? '' : content).trim();
+    const par = s.match(/^[（(]([\s\S]*)[)）]$/);
+    if (par) s = par[1].trim();
+    const parts = s.split(/[\u3000]+/).map(x => x.trim()).filter(Boolean);
+    let tail = parts.length ? parts[parts.length - 1] : '';
+    tail = tail.replace(/[（(）)]+$/g, '').trim();
+    return tail;
+}
+function outlineStripBookPrefix(src, book) {
+    const s = String(src || '').trim();
+    for (const name of outlineBookShortNames()) {
+        if (!name || !s.startsWith(name)) continue;
+        const b = BIBLE_BOOKS.find(x => x.shortName === name);
+        if (b && book && b.id !== book.id) return { cross: true, rest: '' };
+        return { rest: s.slice(name.length).trim() };
+    }
+    return { rest: s };
+}
+function parseOutlineStartEndpoint(src, book, defaultChapter) {
+    const stripped = outlineStripBookPrefix(String(src || '').replace(/[上中下]半?$/, '').trim(), book);
+    if (stripped.cross) return null;
+    const rest = stripped.rest;
+    let m;
+    if ((m = rest.match(new RegExp('^(' + OUTLINE_CN_NUM + ')(\\d+)$')))) {
+        return { chapter: outlineCnNumber(m[1]), verse: parseInt(m[2], 10) };
+    }
+    if ((m = rest.match(/^(\d+)[:：](\d+)$/))) {
+        return { chapter: parseInt(m[1], 10), verse: parseInt(m[2], 10) };
+    }
+    if ((m = rest.match(new RegExp('^第?(' + OUTLINE_CN_NUM + '|\\d+)[章篇]$')))) {
+        return { chapter: parseOutlineCnOrDigit(m[1]), verse: null };
+    }
+    if ((m = rest.match(new RegExp('^(' + OUTLINE_CN_NUM + ')$')))) {
+        return { chapter: outlineCnNumber(m[1]), verse: null };
+    }
+    if ((m = rest.match(/^(\d+)$/))) {
+        return { chapter: defaultChapter, verse: parseInt(m[1], 10) };
+    }
+    return null;
+}
+function parseOutlineEndEndpoint(src, book, startChapter) {
+    const stripped = outlineStripBookPrefix(String(src || '').replace(/[上中下]半?$/, '').trim(), book);
+    if (stripped.cross) return null;
+    const rest = stripped.rest;
+    let m;
+    if ((m = rest.match(new RegExp('^(' + OUTLINE_CN_NUM + ')(\\d+)$')))) {
+        return { chapter: outlineCnNumber(m[1]), verse: parseInt(m[2], 10) };
+    }
+    if ((m = rest.match(/^(\d+)[:：](\d+)$/))) {
+        return { chapter: parseInt(m[1], 10), verse: parseInt(m[2], 10) };
+    }
+    if ((m = rest.match(new RegExp('^第?(' + OUTLINE_CN_NUM + '|\\d+)[章篇]$')))) {
+        return { chapter: parseOutlineCnOrDigit(m[1]), verse: null };
+    }
+    if ((m = rest.match(new RegExp('^(' + OUTLINE_CN_NUM + ')$')))) {
+        return { chapter: outlineCnNumber(m[1]), verse: null };
+    }
+    if ((m = rest.match(/^(\d+)$/))) {
+        return { chapter: startChapter, verse: parseInt(m[1], 10) };
+    }
+    return null;
+}
+function parseOutlineRefSegment(seg, book, defaultChapter) {
+    const src = String(seg || '').trim();
+    if (!src) return null;
+    const sepMatch = src.match(/[～~\-－—–至]/);
+    let startStr = src, endStr = '';
+    if (sepMatch && typeof sepMatch.index === 'number') {
+        startStr = src.slice(0, sepMatch.index);
+        endStr = src.slice(sepMatch.index + sepMatch[0].length);
+    }
+    const st = parseOutlineStartEndpoint(startStr, book, defaultChapter);
+    if (!st || !(st.chapter >= 1) || st.chapter > (book.maxChapters || 999)) return null;
+    if (st.verse == null) {
+        if (!endStr) return { ch: st.chapter, v: null, chEnd: null, vEnd: null, chapterOnly: true };
+        const en = parseOutlineEndEndpoint(endStr, book, st.chapter);
+        if (!en || en.verse != null) return null;
+        if (!(en.chapter >= st.chapter) || en.chapter > (book.maxChapters || 999)) return null;
+        return { ch: st.chapter, v: null, chEnd: en.chapter, vEnd: null, chapterOnly: true };
+    }
+    if (!endStr) return { ch: st.chapter, v: st.verse, chEnd: null, vEnd: null };
+    const en = parseOutlineEndEndpoint(endStr, book, st.chapter);
+    if (!en || en.verse == null) return null;
+    if (!(en.chapter >= 1) || en.chapter > (book.maxChapters || 999)) return null;
+    if (en.chapter === st.chapter) {
+        if (en.verse < st.verse) return null;
+        return { ch: st.chapter, v: st.verse, chEnd: null, vEnd: en.verse };
+    }
+    if (en.chapter < st.chapter) return null;
+    return { ch: st.chapter, v: st.verse, chEnd: en.chapter, vEnd: en.verse };
+}
+function parseOutlineRefRanges(content, book, defaultChapter) {
+    if (!book) return null;
+    const tail = outlineTailRefText(content);
+    if (!tail) return null;
+    const s = tail.replace(/\s*([～~\-－—–至])\s*/g, '$1').replace(/\s*([，,、])\s*/g, '，').trim();
+    let m = s.match(new RegExp('^卷[一二三四五]?第?(' + OUTLINE_CN_NUM + '|\\d+)至(' + OUTLINE_CN_NUM + '|\\d+)篇$'));
+    if (m) {
+        const a = parseOutlineCnOrDigit(m[1]), b = parseOutlineCnOrDigit(m[2]);
+        if (a >= 1 && b >= a && b <= (book.maxChapters || 999)) {
+            return [{ ch: a, v: null, chEnd: b, vEnd: null, chapterOnly: true }];
+        }
+    }
+    const segs = s.split(/[，,、]/).filter(Boolean);
+    const out = [];
+    let curChapter = defaultChapter || 1;
+    for (const seg of segs) {
+        const r = parseOutlineRefSegment(seg, book, curChapter);
+        if (!r) return null;
+        out.push(r);
+        curChapter = r.ch;
+    }
+    return out.length ? out : null;
+}
+// 纲目条目跳转查询：按末尾标注的范围投影整段经文（如 弗1:7-12 / 弗4:17-5:21）；
+// 解析不出范围（或跨书卷）时退回该条领起的单节经文。
+function buildOutlineJumpQuery(book, outlineItem, fallbackTarget) {
+    if (!book) return '';
+    const shortName = book.shortName || book.name || '';
+    const fallbackCh = (fallbackTarget && fallbackTarget.chapter) || (outlineItem && outlineItem.chapter) || 1;
+    const fallbackV = (fallbackTarget && fallbackTarget.verse) || 1;
+    const refs = outlineItem ? parseOutlineRefRanges(outlineItem.content, book, outlineItem.chapter || fallbackCh) : null;
+    if (refs && refs.length) {
+        return refs.map(r => {
+            if (r.v == null) {
+                return (r.chEnd && r.chEnd !== r.ch) ? (shortName + r.ch + '-' + r.chEnd) : (shortName + r.ch);
+            }
+            if (r.chEnd && r.chEnd !== r.ch) return shortName + r.ch + ':' + r.v + '-' + r.chEnd + ':' + r.vEnd;
+            if (r.vEnd && r.vEnd !== r.v) return shortName + r.ch + ':' + r.v + '-' + r.vEnd;
+            return shortName + r.ch + ':' + r.v;
+        }).join('，');
+    }
+    return shortName + fallbackCh + ':' + fallbackV;
+}
+
 // 投影尺寸：与 Hymns 诗歌投影一致，铺满整个 WebView 视口。
 // 移动端原生界面由 data-covers-native-chrome 通知宿主隐藏顶/底栏并收起侧栏，
 // 不需要（也不能）靠分区矩形换算去"避开"抽屉——那样只会投在标签页区。
@@ -7571,6 +7773,7 @@ class BibleProjectionOverlay {
             // ⚠️ 绝不能保留上一版搜索结果、只弹一条小提示——用户会误以为旧画面就是新查询的结果。
             // 显式确认时先把旧内容存进投影历史，按 Z 仍能退回；实时输入是中间态，不压历史。
             if (!found.length) {
+                this._lastProjectQuery = q;
                 this._lastNoResultQuery = q;
                 this.hideInlineNotice();
                 if (!realtime && this.results && this.results.length && typeof this.pushProjectionHistory === 'function') {
@@ -7590,6 +7793,7 @@ class BibleProjectionOverlay {
                 return;
             }
             this._lastNoResultQuery = '';
+            this._lastProjectQuery = q;
             this.hideInlineNotice();
             const list = found.map((r, i) => {
                 const src = (r && r.item) || {};
@@ -7655,7 +7859,7 @@ class BibleProjectionOverlay {
         // 注册在 document 捕获阶段，且早于投影自己的 keyHandler，才能压住输入框与按钮的默认动作。
         this._enterLongPressBypass = false;
         const enterContextOk = () => {
-            if (this._closed || this._bookPickerOpen || this._pageJumpOpen || this._historyMenuOpen || this._projSettingsOpen) return false;
+            if (this._closed || this._bookPickerOpen || this._pageJumpOpen || this._historyMenuOpen || this._projSettingsOpen || this._projOutlineOpen) return false;
             const ae = document.activeElement;
             // 通告管理面板开着时 Enter 一律归面板里的输入框 / 按钮：
             // 本监听注册在 document 捕获阶段，会先 preventDefault + stopImmediatePropagation，
@@ -7774,6 +7978,20 @@ class BibleProjectionOverlay {
                     return true;
                 }
                 return false;
+            }
+            // 投影里的整卷纲目窗口：Esc 只收窗口，筛选框里照常打字，其余按键不落到投影快捷键上
+            if (this._projOutlineOpen) {
+                if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+                    if (e.preventDefault) e.preventDefault();
+                    if (e.stopPropagation) e.stopPropagation();
+                    this.closeProjOutlineWindow();
+                    return true;
+                }
+                const ot = e.target;
+                const oTyping = !!(ot && typeof ot.closest === 'function' &&
+                    ot.closest('input, textarea, [contenteditable="true"]'));
+                if (oTyping || e.key === 'Tab') return false;
+                return true;
             }
             const ae = document.activeElement;
             // 跨插件联动：Hymns 诗歌投影在前台时，键盘一律归对方（方向键、空格、Esc、
@@ -8118,9 +8336,14 @@ class BibleProjectionOverlay {
     // opts.preserveScroll：像「切换注解」这类原地重绘要留在当前阅读位置，
     // 只换内容不把长经文滚回顶部。scrollTop 必须在清空 DOM 前取、重建后写回。
     renderSlide(opts) {
+        // 换页 / 重绘后旧纲目窗口的锚点已失效，先收起
+        this.closeProjOutlineWindow();
         // ⚠️ 这里会整块换掉 .bible-proj-slide-wrapper，必须只记「数值」：
         // 记 DOM 引用的话，恢复时写到的是已被移除的旧 wrapper，新 wrapper 仍是 scrollTop=0。
         const savedScroll = opts && opts.preserveScroll ? this._snapshotProjScroll() : null;
+        // 记录当前页每条内容对应的 DOM 元素：纲目跳转要在这页里滚到目标经节
+        this._slideItemEls = [];
+        const renderedItemEls = [];
         while (this.contentArea.firstChild) this.contentArea.removeChild(this.contentArea.firstChild);
         if (this.slides.length === 0) {
             // 允许「不选中任何经文」直接开投影，这时用空态引导用户使用顶部常驻搜索框
@@ -8191,6 +8414,8 @@ class BibleProjectionOverlay {
                     else if (item.type === 'outline') textDiv.classList.add('bible-proj-focus-outline');
                     if (item.type === 'verse') this.fillProjVerseText(wrapper, textDiv, item, fpx, 1);
                     else this.fillProjItemText(textDiv, item);
+                    tagProjItemEl(textDiv, item);
+                    renderedItemEls.push({ item, el: textDiv });
                 }
             }
         } else {
@@ -8217,6 +8442,8 @@ class BibleProjectionOverlay {
                     itemEl.appendChild(textDiv);
                     if (item.type === 'verse') this.fillProjVerseText(itemEl, textDiv, item, mpx, 1);
                     else this.fillProjItemText(textDiv, item);
+                    tagProjItemEl(itemEl, item);
+                    renderedItemEls.push({ item, el: itemEl });
                     wrapper.appendChild(itemEl);
                 }
             } else {
@@ -8260,12 +8487,15 @@ class BibleProjectionOverlay {
                         if (item.type === 'verse') this.fillProjVerseText(itemEl, pText, item, ppx, 0.85);
                         else this.fillProjItemText(pText, item);
                     }
+                    tagProjItemEl(itemEl, item);
+                    renderedItemEls.push({ item, el: itemEl });
                     wrapper.appendChild(itemEl);
                 }
             }
         }
 
         this.contentArea.appendChild(wrapper);
+        this._slideItemEls = renderedItemEls;
         // 重绘会清空内容区，黑屏遮罩要放回去，否则黑屏后翻页就「漏」出经文
         this.syncBlankCover();
         // 先写好字号再恢复滚动：字号一变内容高度就变，先滚后改字号会把位置冲掉
@@ -11785,8 +12015,12 @@ class BibleProjectionOverlay {
             return;
         }
         if (item.type !== 'note' && item.type !== 'chain') {
-            // 纲目（以及其它非经文词条）里的出处同样可点，点开只弹经文弹窗
-            if (item.type === 'outline') { this.fillProjLinkedText(textDiv, this.getItemContent(item), item); return; }
+            // 纲目里的出处同样可点，点开只弹经文弹窗；点纲目正文本身打开整卷纲目窗口
+            if (item.type === 'outline') {
+                this.fillProjLinkedText(textDiv, this.getItemContent(item), item);
+                this.bindProjOutlineClick(textDiv, item);
+                return;
+            }
             textDiv.setText(this.getItemContent(item));
             return;
         }
@@ -11809,6 +12043,327 @@ class BibleProjectionOverlay {
         }
         el.setText(String(text == null ? '' : text));
     }
+
+    // 投影里的纲目正文：点非出处文字打开本卷整卷纲目窗口（窗口字号跟随投影注解弹窗）。
+    // 只在内联命中区（文字本身）上响应，点这一行其余空白处不打开。
+    bindProjOutlineClick(el, item) {
+        if (!el || !item || item.type !== 'outline' || el._bibleOutlineBound) return;
+        el._bibleOutlineBound = true;
+        const hit = wrapOutlineTextHit(el);
+        const target = hit || el;
+        if (typeof target.classList.add === 'function') target.classList.add('bible-outline-text-clickable');
+        target.addEventListener('click', (e) => {
+            const t = e && e.target;
+            if (t && typeof t.closest === 'function' && t.closest('.bible-inline-ref')) return;
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            this.openProjOutlineWindow(target, item);
+        });
+    }
+
+    // 投影里注解 / 串珠弹窗的字号（与 .bible-proj-notes 面板同一公式：投影字号 × 排版系数 + 经文微调量）
+    projNoteFontPx() {
+        const scale = this.mode === 'parallel' ? 0.85 : 1;
+        return Math.max(12, Math.round(this.fontSize * scale + 1));
+    }
+
+    // 收起投影里的整卷纲目窗口并清理状态
+    closeProjOutlineWindow() {
+        const win = this._projOutlineWin;
+        this._projOutlineWin = null;
+        this._projOutlineOpen = false;
+        if (!win) return;
+        const plugin = this.plugin;
+        if (!plugin || typeof plugin.closeBookOutlineWindow !== 'function') return;
+        if (plugin._bookOutlineWindow === win) {
+            try { plugin.closeBookOutlineWindow(); } catch (e) { /* 忽略 */ }
+        }
+    }
+
+    openProjOutlineWindow(anchorEl, item) {
+        const plugin = this.plugin;
+        if (!plugin || typeof plugin.openBookOutlineWindow !== 'function' || !this.overlay) return null;
+        this.closeProjOutlineWindow();
+        try { this.closeProjNotePanels(); } catch (e) { /* 忽略 */ }
+        const self = this;
+        let shell = null;
+        shell = plugin.openBookOutlineWindow(anchorEl, item, {
+            fontSize: this.projNoteFontPx(),
+            mountEl: this.overlay,
+            projection: true,
+            onClose: () => {
+                if (self._projOutlineWin === shell) {
+                    self._projOutlineWin = null;
+                    self._projOutlineOpen = false;
+                }
+            },
+            onJump: (bookId, target, row) => {
+                self._projOutlineWin = null;
+                self._projOutlineOpen = false;
+                self.jumpProjectionToOutlineTarget(bookId, target, row);
+            }
+        });
+        if (shell) {
+            this._projOutlineWin = shell;
+            this._projOutlineOpen = true;
+        }
+        return shell;
+    }
+
+    // 在当前投影的页片里按书卷 + 章 + 节找到对应经节；同节分上下时优先 lineIndex 精确匹配
+    findProjectionVerseHit(bookId, target) {
+        const ch = Number(target && target.chapter);
+        const vs = Number(target && target.verse);
+        if (!(ch >= 1) || !(vs >= 1)) return null;
+        const li = (target && target.lineIndex != null && isFinite(Number(target.lineIndex)))
+            ? Number(target.lineIndex) : null;
+        const slides = this.slides || [];
+        let fallback = null;
+        for (let si = 0; si < slides.length; si++) {
+            const items = (slides[si] && slides[si].items) || [];
+            for (const r of items) {
+                const it = r && r.item;
+                if (!it || it.type !== 'verse') continue;
+                if (Number(it.bookId) !== Number(bookId)) continue;
+                if (Number(it.chapter) !== ch || Number(it.verse) !== vs) continue;
+                const hit = { slideIndex: si, item: it };
+                if (li != null && Number(it.lineIndex) === li) return hit;
+                if (!fallback) fallback = hit;
+            }
+        }
+        return fallback;
+    }
+
+    // 当前页已渲染的条目元素里找到目标经节（renderSlide 记在 _slideItemEls）
+    findRenderedProjVerseEl(bookId, verseItem) {
+        if (!verseItem) return null;
+        const list = this._slideItemEls || [];
+        let fallback = null;
+        for (const rec of list) {
+            const it = rec && rec.item;
+            if (!it || it.type !== 'verse') continue;
+            if (Number(it.bookId) !== Number(bookId)) continue;
+            if (Number(it.chapter) !== Number(verseItem.chapter) || Number(it.verse) !== Number(verseItem.verse)) continue;
+            if (verseItem.lineIndex != null && Number(it.lineIndex) === Number(verseItem.lineIndex)) return rec.el || null;
+            if (!fallback) fallback = rec.el || null;
+        }
+        return fallback;
+    }
+
+    // 在页片里按书卷 + 纲目行号找到所点击的那条纲目（整卷 / 整章投影里纲目与经文同页）
+    findProjectionOutlineHit(bookId, outlineItem) {
+        if (!outlineItem) return null;
+        const li = (outlineItem.lineIndex != null && isFinite(Number(outlineItem.lineIndex)))
+            ? Number(outlineItem.lineIndex) : null;
+        const content = String(outlineItem.content == null ? '' : outlineItem.content);
+        const slides = this.slides || [];
+        let byContent = null;
+        for (let si = 0; si < slides.length; si++) {
+            const items = (slides[si] && slides[si].items) || [];
+            for (const r of items) {
+                const it = r && r.item;
+                if (!it || it.type !== 'outline') continue;
+                if (Number(it.bookId) !== Number(bookId)) continue;
+                if (li != null) {
+                    if (Number(it.lineIndex) === li) return { slideIndex: si, item: it };
+                } else if (!byContent && content && String(it.content == null ? '' : it.content) === content) {
+                    byContent = { slideIndex: si, item: it };
+                }
+            }
+        }
+        return byContent;
+    }
+
+    // 当前页已渲染的条目元素里找到所点击的纲目（renderSlide 记在 _slideItemEls）
+    findRenderedProjOutlineEl(bookId, outlineItem) {
+        if (!outlineItem) return null;
+        const li = (outlineItem.lineIndex != null && isFinite(Number(outlineItem.lineIndex)))
+            ? Number(outlineItem.lineIndex) : null;
+        const content = String(outlineItem.content == null ? '' : outlineItem.content);
+        const list = this._slideItemEls || [];
+        let byContent = null;
+        for (const rec of list) {
+            const it = rec && rec.item;
+            if (!it || it.type !== 'outline') continue;
+            if (Number(it.bookId) !== Number(bookId)) continue;
+            if (li != null) {
+                if (Number(it.lineIndex) === li) return rec.el || null;
+            } else if (!byContent && content && String(it.content == null ? '' : it.content) === content) {
+                byContent = rec.el || null;
+            }
+        }
+        return byContent;
+    }
+
+    // 把当前页里的某个条目元素顶到内容区最上方：跳转时优先让它成为第一条内容。
+    // 并列 / 一章一页 / 混合并列都在同一个滚动容器里，逐节模式每页只有一条内容直接回页首。
+    scrollProjectionElToTop(el) {
+        if (!el) return false;
+        const wrapper = (this.contentArea && typeof this.contentArea.querySelector === 'function')
+            ? this.contentArea.querySelector('.bible-proj-slide-wrapper') : null;
+        if (!wrapper) return false;
+        // 逐节模式每页只有一条内容，换页后从页首开始看即可，不做居中滚动
+        if (this.mode === 'focus') {
+            try { wrapper.scrollTop = 0; } catch (e) { /* 忽略 */ }
+            return true;
+        }
+        try {
+            if (typeof el.getBoundingClientRect !== 'function' || typeof wrapper.getBoundingClientRect !== 'function') return false;
+            const er = el.getBoundingClientRect();
+            const wr = wrapper.getBoundingClientRect();
+            if (!er || !wr) return false;
+            // 优先把目标条目顶到内容区第一条；目标在卷末、内容不够滚时再夹到最大滚动位置
+            const delta = er.top - wr.top;
+            let next = (Number(wrapper.scrollTop) || 0) + delta;
+            const max = Math.max(0, (Number(wrapper.scrollHeight) || 0) - (Number(wrapper.clientHeight) || 0));
+            if (max > 0 && next > max) next = max;
+            if (next < 0) next = 0;
+            wrapper.scrollTop = next;
+            return true;
+        } catch (e) { return false; }
+    }
+
+    // 同一页里有多节（并列 / 一章一页 / 混合并列）时，把目标经节滚到内容区最上方：
+    // 跳转时优先让目标经节成为第一条内容，其余内容排在它后面往下看
+    scrollProjectionToVerse(bookId, verseItem) {
+        const el = this.findRenderedProjVerseEl(bookId, verseItem);
+        if (!el) return false;
+        return this.scrollProjectionElToTop(el);
+    }
+
+    // 在当前投影中跳到所点击的纲目：逐节模式翻到该纲目所在页（该纲目即当前页内容），
+    // 并列 / 一章一页模式翻页并把该纲目顶到内容区第一条；对应经节排在其后。
+    jumpProjectionToOutlineEntry(bookId, outlineItem, target, opts) {
+        // 异步检索返回时投影可能已被关闭：不要再对空覆盖层重绘 / 滚动
+        if (this._closed || !this.overlay) return false;
+        const hit = this.findProjectionOutlineHit(bookId, outlineItem);
+        if (!hit) return false;
+        if (!(opts && opts.noHistory)) {
+            this._realtimeHistoryAnchor = null;
+            try { if (typeof this.pushProjectionHistory === 'function') this.pushProjectionHistory(); } catch (e) { /* 忽略 */ }
+        }
+        if (hit.slideIndex !== this.currentSlide) {
+            this.currentSlide = hit.slideIndex;
+            this.renderSlide();
+        }
+        const el = this.findRenderedProjOutlineEl(bookId, hit.item);
+        if (el) this.scrollProjectionElToTop(el);
+        else if (target) {
+            this.scrollProjectionToVerse(bookId, { chapter: target.chapter, verse: target.verse, lineIndex: target.lineIndex });
+        }
+        try { if (typeof this.focusProjection === 'function') this.focusProjection(true); } catch (e) { /* 忽略 */ }
+        return true;
+    }
+
+    // 在当前投影中跳到纲目对应的经节：保持投影内容不变，只翻到对应页并滚到该节。
+    // opts.noHistory：由「先投影整卷书再定位」调用时不再重复压返回历史。
+    jumpProjectionToVerseTarget(bookId, target, opts) {
+        // 异步检索返回时投影可能已被关闭：不要再对空覆盖层重绘 / 滚动
+        if (this._closed || !this.overlay) return false;
+        const hit = this.findProjectionVerseHit(bookId, target);
+        if (!hit) return false;
+        if (!(opts && opts.noHistory)) {
+            // 实时检索留下的「打字前画面」锚点不能当作本次跳转的上一页：
+            // 点纲目时屏幕上正显示的才是「上一次投影」，按返回要回到它（含页码与滚动位置）。
+            this._realtimeHistoryAnchor = null;
+            try { if (typeof this.pushProjectionHistory === 'function') this.pushProjectionHistory(); } catch (e) { /* 忽略 */ }
+        }
+        if (hit.slideIndex !== this.currentSlide) {
+            this.currentSlide = hit.slideIndex;
+            this.renderSlide();
+        }
+        this.scrollProjectionToVerse(bookId, hit.item);
+        try { if (typeof this.focusProjection === 'function') this.focusProjection(true); } catch (e) { /* 忽略 */ }
+        return true;
+    }
+
+    // 当前投影是否为「该卷书的经文投影」：整卷 / 整章等完整章节的出处投影，
+    // 而不是关键词 / 注解出处检索得到的零散命中，也不是别的书卷或只投了几节。
+    // 判定：全部条目都属于该书卷（对照行不计）；出现的每一章都覆盖整章（对照主版本最大节号）。
+    // 零散命中缺节 → 不算该卷经文投影，点纲目时要先投影整卷书再定位，
+    // 否则只会停在关键词结果页 / 几节经文上，看起来就像「只显示部分经文」。
+    isBookVerseProjection(bookId) {
+        const bid = Number(bookId);
+        if (!(bid >= 1)) return false;
+        const results = this.results || [];
+        if (!results.length) return false;
+        const chapterVerses = new Map();
+        let verseCount = 0;
+        for (const r of results) {
+            const it = r && r.item;
+            if (!it) return false;
+            if ((r && r._isCompare) || it._isCompare) continue;
+            if (Number(it.bookId) !== bid) return false;
+            if (it.type === 'outline' || it.type === 'theme' || it.type === 'intro') continue;
+            if (it.type !== 'verse') return false;
+            const ch = Number(it.chapter), vs = Number(it.verse);
+            if (!(ch >= 1) || !(vs >= 1)) return false;
+            if (!chapterVerses.has(ch)) chapterVerses.set(ch, new Set());
+            chapterVerses.get(ch).add(vs);
+            verseCount++;
+        }
+        if (!verseCount) return false;
+        let maxIdx = null;
+        try {
+            maxIdx = (this.plugin && typeof this.plugin.verseMaxIndex === 'function')
+                ? this.plugin.verseMaxIndex() : null;
+        } catch (e) { maxIdx = null; }
+        for (const [ch, set] of chapterVerses) {
+            const max = (maxIdx && typeof maxIdx.get === 'function')
+                ? (Number(maxIdx.get(bid + ':' + ch)) || 0) : 0;
+            if (max > 0) {
+                if (set.size < max) return false;
+            } else {
+                // 取不到节数索引时退化为「从第 1 节起连续覆盖」
+                const arr = Array.from(set).sort((x, y) => x - y);
+                if (arr[0] !== 1 || arr[arr.length - 1] !== arr.length) return false;
+            }
+        }
+        return true;
+    }
+
+    // 点纲目条目（投影里的纲目窗口）：
+    // 统一跳到「该卷书的经文投影」对应位置，并优先让所点击的纲目成为第一条内容。
+    // 1) 当前投影本身就是该卷书的经文投影（整卷 / 整章等完整章节）：
+    //    → 直接翻到所点击纲目所在页并把该纲目顶到内容区第一条（逐节模式该纲目独占当前页）；
+    //    当前投影里没有这条纲目（如只投了经文 / 只有别的章节）时退回定位到目标经节；
+    // 2) 当前投影不是该卷书的经文投影（关键词检索结果 / 别的书卷 / 零散几节 / 还没开投影），
+    //    或该卷投影里缺这条纲目 → 先投影整卷书，再定位到所点击的纲目；
+    //    搜索框同步整卷查询，返回历史记下跳转前的画面；
+    // 3) 整卷数据里仍取不到 → 才按纲目范围重投影兜底。
+    async jumpProjectionToOutlineTarget(bookId, target, row) {
+        const book = BOOK_ID_MAP[bookId];
+        if (!book) return false;
+        if (this._projAbbr) { try { this._projAbbr.close(); } catch (e) { /* 忽略 */ } }
+        const outlineItem = (row && row.item && row.item.type === 'outline') ? row.item : null;
+        if (this.isBookVerseProjection(bookId)) {
+            if (outlineItem && this.jumpProjectionToOutlineEntry(bookId, outlineItem, target)) return true;
+            if (this.jumpProjectionToVerseTarget(bookId, target)) return true;
+        }
+        const wholeQ = (typeof this.wholeBookQueryFor === 'function')
+            ? this.wholeBookQueryFor(book)
+            : (book.shortName + '1-' + (book.maxChapters || 1));
+        if (wholeQ) {
+            if (this.quickSearchInput) this.quickSearchInput.value = wholeQ;
+            if (typeof this.invalidateQuickSearch === 'function') this.invalidateQuickSearch();
+            // 实时检索留下的「打字前画面」锚点不能当作本次跳转的上一页：
+            // 点纲目时屏幕上正显示的才是「上一次投影」，按返回要回到它（含页码与滚动位置）。
+            this._realtimeHistoryAnchor = null;
+            this._lastNoResultQuery = '';
+            try { await this.projectQuery(wholeQ, { fromPicker: true }); } catch (e) { /* 忽略 */ }
+            if (outlineItem && this.jumpProjectionToOutlineEntry(bookId, outlineItem, target, { noHistory: true })) return true;
+            if (this.jumpProjectionToVerseTarget(bookId, target, { noHistory: true })) return true;
+        }
+        const q = buildOutlineJumpQuery(book, row && row.item, target);
+        if (!q) return false;
+        if (this.quickSearchInput) this.quickSearchInput.value = q;
+        if (typeof this.invalidateQuickSearch === 'function') this.invalidateQuickSearch();
+        this._realtimeHistoryAnchor = null;
+        this._lastNoResultQuery = '';
+        try { await this.projectQuery(q, { fromPicker: true }); } catch (e) { /* 忽略 */ }
+        if (outlineItem && this.jumpProjectionToOutlineEntry(bookId, outlineItem, target, { noHistory: true })) return true;
+        return this.jumpProjectionToVerseTarget(bookId, target, { noHistory: true });
+    }
+
 
     // 投影默认字号微调：经文 +1、纲目 -6、主题不变，点 +/− 时整体缩放仍在此基础上生效
     projTypeDelta(item) {
@@ -12070,6 +12625,7 @@ class BibleProjectionOverlay {
         this.closeThemeEditor(false);
         this.closeProjectionHistory();
         this.closeProjectionSettings();
+        this.closeProjOutlineWindow();
         if (this._clockTimer) {
             clearTimeout(this._clockTimer);
             this._clockTimer = null;
@@ -18148,17 +18704,25 @@ class BibleSearchView extends ItemView {
         this.updateFocusModeBtn();
     }
 
-    scrollToReaderItem(item) {
-        const card = this.readerPanel.querySelector('.bible-reader-verse-card[data-line-index="' + item.lineIndex + '"]');
+    scrollToReaderItem(item, opts) {
+        const card = this.readerPanel && this.readerPanel.querySelector
+            ? this.readerPanel.querySelector('.bible-reader-verse-card[data-line-index="' + item.lineIndex + '"]')
+            : null;
         if (!card) {
             if (this.readerScrollArea) this.readerScrollArea.scrollTop = 0;
-            return;
+            return false;
         }
         card.classList.add('bible-jump-highlight');
-        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const alignTop = !!(opts && opts.alignTop);
+        try {
+            if (typeof card.scrollIntoView === 'function') {
+                card.scrollIntoView({ behavior: 'smooth', block: alignTop ? 'start' : 'center' });
+            }
+        } catch (e) { /* 忽略 */ }
         setTimeout(() => {
             card.classList.remove('bible-jump-highlight');
         }, 3000);
+        return true;
     }
 }
 
@@ -29010,27 +29574,34 @@ class BibleSearchPlugin extends Plugin {
         this._tooltipRefresh = null;
     }
 
-    // 点击纲目正文（不含被识别成经文出处的字，也不含候选框）：打开整卷纲目窗口
+    // 点击纲目正文（不含被识别成经文出处的字，也不含候选框）：打开整卷纲目窗口。
+    // 只有点到纲目文字本身才开窗：内容包进内联命中区，点这一行其余空白处不触发。
     bindOutlineTextClick(el, item) {
         if (!el || !item || item.type !== 'outline' || el._bibleOutlineBound) return;
         el._bibleOutlineBound = true;
-        el.classList.add('bible-outline-text-clickable');
-        el.addEventListener('click', (e) => {
+        const hit = wrapOutlineTextHit(el);
+        const target = hit || el;
+        if (typeof target.classList.add === 'function') target.classList.add('bible-outline-text-clickable');
+        target.addEventListener('click', (e) => {
             const t = e && e.target;
             // 被识别为经文出处的字照旧弹经文窗（其自身也会 stopPropagation）
             if (t && typeof t.closest === 'function' && t.closest('.bible-inline-ref')) return;
             if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
-            this.openBookOutlineWindow(el, item);
+            this.openBookOutlineWindow(target, item);
         });
     }
 
     closeBookOutlineWindow() {
         const win = this._bookOutlineWindow;
         this._bookOutlineWindow = null;
-        if (win && win._unbindOutside) { try { win._unbindOutside(); } catch (e) { /* 忽略 */ } }
-        if (win && win._unbindDrag) { try { win._unbindDrag(); } catch (e) { /* 忽略 */ } }
-        if (win && win._unbindLayout) { try { win._unbindLayout(); } catch (e) { /* 忽略 */ } }
-        if (win && win.parentNode) win.remove();
+        if (!win) return;
+        const onClose = win._onClose;
+        win._onClose = null;
+        if (win._unbindOutside) { try { win._unbindOutside(); } catch (e) { /* 忽略 */ } }
+        if (win._unbindDrag) { try { win._unbindDrag(); } catch (e) { /* 忽略 */ } }
+        if (win._unbindLayout) { try { win._unbindLayout(); } catch (e) { /* 忽略 */ } }
+        if (win.parentNode) win.remove();
+        if (typeof onClose === 'function') { try { onClose(); } catch (e) { /* 忽略 */ } }
     }
 
     // 取整卷全部纲目，并算出每条的层级与应跳转的经节
@@ -29062,10 +29633,21 @@ class BibleSearchPlugin extends Plugin {
         });
     }
 
-    openBookOutlineWindow(anchorEl, item) {
+    // opts：可选的打开方式。
+    //   fontSize   纲目条目字号（px，投影里传注解弹窗字号；不传沿用 13px）
+    //   mountEl    挂载容器（投影里传覆盖层本身，全屏 top layer 中才可见）
+    //   projection 是否从投影打开（尺寸 / 配色 / 边界按投影层处理）
+    //   onJump     点条目时的跳转回调 (bookId, target, row)，不传沿用 jumpToOutlineTarget
+    //   onClose    窗口关闭（含被替换、点外部、Esc）时回调
+    openBookOutlineWindow(anchorEl, item, opts) {
         const doc = getElDoc(anchorEl) || (typeof document !== 'undefined' ? document : null);
         if (!doc || !doc.body) return null;
         const win = getDocWin(doc);
+        const opt = opts || {};
+        const isProj = !!opt.projection;
+        const mountEl = opt.mountEl || null;
+        const customFont = typeof opt.fontSize === 'number' && isFinite(opt.fontSize) && opt.fontSize > 0;
+        const rowFontPx = customFont ? Math.round(opt.fontSize) : 13;
         this.closeBookOutlineWindow();
         const rows = this.buildBookOutlineList(item);
         if (!rows.length) { new Notice('当前经文数据没有纲目'); return null; }
@@ -29076,9 +29658,21 @@ class BibleSearchPlugin extends Plugin {
             if (text != null) e.textContent = String(text);
             return e;
         };
-        const shell = mk('bible-outline-window');
-        mountTopLayerOverlay(shell, anchorEl);
+        const shell = mk('bible-outline-window' + (isProj ? ' bible-outline-window-proj' : ''));
+        if (customFont) {
+            try {
+                shell.style.setProperty('--bible-outline-row-font', rowFontPx + 'px');
+                if (isProj) shell.style.setProperty('--bible-outline-row-pad', Math.max(4, Math.round(rowFontPx * 0.18)) + 'px');
+            } catch (e) { /* 忽略 */ }
+        }
+        if (mountEl && typeof mountEl.appendChild === 'function') {
+            // 投影内打开：挂进覆盖层（桌面全屏时覆盖层在 top layer，挂 body 会被整块盖住）
+            mountEl.appendChild(shell);
+        } else {
+            mountTopLayerOverlay(shell, anchorEl);
+        }
         this.bringFloatingToFront(shell);
+        if (typeof opt.onClose === 'function') shell._onClose = opt.onClose;
         const head = mk('bible-outline-window-header');
         head.appendChild(mk('bible-outline-window-title', (book.fullName || item.bookFullName || '圣经') + ' 纲目'));
         head.appendChild(mk('bible-outline-window-count', rows.length + ' 条'));
@@ -29096,6 +29690,8 @@ class BibleSearchPlugin extends Plugin {
         const list = mk('bible-outline-window-list');
         shell.appendChild(list);
 
+        const indentBase = isProj ? Math.max(8, Math.round(rowFontPx * 0.25)) : 8;
+        const indentStep = isProj ? Math.max(16, Math.round(rowFontPx * 0.6)) : 16;
         const renderList = () => {
             const q = String(filter.value || '').trim().toLowerCase();
             while (list.firstChild) list.removeChild(list.firstChild);
@@ -29103,13 +29699,16 @@ class BibleSearchPlugin extends Plugin {
             for (const row of rows) {
                 if (q && String(row.item.content || '').toLowerCase().indexOf(q) < 0) continue;
                 const el = mk('bible-outline-row' + (row.item.lineIndex === item.lineIndex ? ' is-current' : ''), row.item.content);
-                el.style.paddingLeft = (8 + row.level * 16) + 'px';
+                el.style.paddingLeft = (indentBase + row.level * indentStep) + 'px';
                 el.setAttribute('data-level', String(row.level));
                 el.setAttribute('data-line-index', String(row.item.lineIndex));
                 el.addEventListener('click', (e) => {
                     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
                     this.closeBookOutlineWindow();
-                    this.jumpToOutlineTarget(item.bookId, row.target);
+                    try {
+                        if (typeof opt.onJump === 'function') opt.onJump(item.bookId, row.target, row);
+                        else this.jumpToOutlineTarget(item.bookId, row.target, row);
+                    } catch (err) { console.error('[Bible] 纲目条目跳转失败:', err); }
                 });
                 list.appendChild(el);
                 shown++;
@@ -29139,8 +29738,22 @@ class BibleSearchPlugin extends Plugin {
         const bounds = () => {
             const vp = getViewportRect(win, doc);
             const sf = isNativeChromeEnv(doc) ? getMobileSafeInsets(doc, win) : { top: 0, bottom: 0, left: 0, right: 0 };
-            // 按锚点所属分区定界：侧边栏点开的窗口留在侧边栏，主标签页按整个主区给足宽度
-            const vis = getAnchorVisibleRect(doc, win, anchorEl);
+            // 按锚点所属分区定界：侧边栏点开的窗口留在侧边栏，主标签页按整个主区给足宽度；
+            // 投影里按投影覆盖层的矩形定界（覆盖层铺满视口，不跟随锚点所在窄容器）
+            let vis;
+            if (isProj && mountEl && typeof mountEl.getBoundingClientRect === 'function') {
+                const mr = mountEl.getBoundingClientRect();
+                if (mr && mr.width > 0 && mr.height > 0) {
+                    vis = {
+                        left: Math.max(vp.left, mr.left), top: Math.max(vp.top, mr.top),
+                        right: Math.min(vp.left + vp.width, mr.right), bottom: Math.min(vp.top + vp.height, mr.bottom)
+                    };
+                } else {
+                    vis = { left: vp.left, top: vp.top, right: vp.left + vp.width, bottom: vp.top + vp.height };
+                }
+            } else {
+                vis = getAnchorVisibleRect(doc, win, anchorEl);
+            }
             const minLeft = Math.max(vis.left, vp.left + sf.left) + 8;
             const maxRight = Math.min(vis.right, vp.left + vp.width - sf.right) - 8;
             const minTop = Math.max(vis.top, vp.top + sf.top) + 8;
@@ -29151,12 +29764,37 @@ class BibleSearchPlugin extends Plugin {
                 maxH: Math.max(1, maxBottom - minTop)
             };
         };
-        const applyBounds = () => {
-            const b = bounds();
+        // 投影里铺开可用宽度（大字号时最多 920 / 视口 90%），高度最多视口 80%；
+        // 侧边栏 / 标签页仍保持原来的紧凑尺寸。
+        const sizeFor = (b) => {
+            if (isProj) {
+                const vp = getViewportRect(win, doc);
+                return {
+                    w: Math.min(b.maxW, mobile ? 620 : 920, Math.round(vp.width * 0.9)),
+                    h: Math.min(b.maxH, Math.round(vp.height * 0.8))
+                };
+            }
             // 移动端尽量铺满可见宽度（最多 560），桌面端保持紧凑并贴近锚点；
             // 高度必须显式设定，否则 189 条纲目会把 flex 列表撑到 maxHeight 而超出屏幕。
-            const w = Math.min(mobile ? 560 : 480, b.maxW);
-            const h = Math.min(mobile ? 480 : 420, b.maxH);
+            return { w: Math.min(mobile ? 560 : 480, b.maxW), h: Math.min(mobile ? 480 : 420, b.maxH) };
+        };
+        const setPos = (left, top) => {
+            if (mountEl && typeof mountEl.getBoundingClientRect === 'function') {
+                const mr = mountEl.getBoundingClientRect() || { left: 0, top: 0 };
+                shell.style.position = 'absolute';
+                shell.style.left = Math.round(left - (Number(mr.left) || 0)) + 'px';
+                shell.style.top = Math.round(top - (Number(mr.top) || 0)) + 'px';
+                shell.style.right = 'auto';
+                shell.style.bottom = 'auto';
+            } else {
+                setOverlayPos(shell, left, top, doc, win);
+            }
+        };
+        const applyBounds = () => {
+            const b = bounds();
+            const dim = sizeFor(b);
+            const w = dim.w;
+            const h = dim.h;
             shell.style.width = Math.round(w) + 'px';
             shell.style.minWidth = Math.min(240, b.maxW) + 'px';
             shell.style.maxWidth = Math.round(b.maxW) + 'px';
@@ -29166,6 +29804,10 @@ class BibleSearchPlugin extends Plugin {
             if (shell._dragOffset) {
                 left = b.minLeft + shell._dragOffset.left;
                 top = b.minTop + shell._dragOffset.top;
+            } else if (isProj) {
+                // 投影里与注解弹窗同一位置：在投影层内水平、垂直居中
+                left = b.minLeft + (b.maxW - w) / 2;
+                top = b.minTop + (b.maxH - h) / 2;
             } else {
                 left = mobile ? (b.minLeft + (b.maxW - w) / 2) : Math.max(rect.left, b.minLeft);
                 top = rect.bottom + 8;
@@ -29176,7 +29818,7 @@ class BibleSearchPlugin extends Plugin {
             if (top + h > b.maxBottom) top = Math.max(b.minTop, b.maxBottom - h);
             if (top < b.minTop) top = b.minTop;
             shell._bounds = { w, h, left, top, minLeft: b.minLeft, maxRight: b.maxRight, minTop: b.minTop, maxBottom: b.maxBottom };
-            setOverlayPos(shell, left, top, doc, win);
+            setPos(left, top);
         };
         applyBounds();
         // 标题栏支持拖动；监听挂在锚点所属 win（原生界面侧边栏是独立 WebView），拖动后夹在可见区内
@@ -29195,12 +29837,13 @@ class BibleSearchPlugin extends Plugin {
             if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
             drag.moved = true;
             const b = bounds();
-            const w = Math.min(mobile ? 560 : 480, b.maxW);
-            const h = Math.min(mobile ? 480 : 420, b.maxH);
+            const dim = sizeFor(b);
+            const w = dim.w;
+            const h = dim.h;
             const left = Math.max(b.minLeft, Math.min(b.maxRight - w, drag.left + dx));
             const top = Math.max(b.minTop, Math.min(b.maxBottom - h, drag.top + dy));
             shell._dragOffset = { left: left - b.minLeft, top: top - b.minTop };
-            setOverlayPos(shell, left, top, doc, win);
+            setPos(left, top);
             if (e.preventDefault) e.preventDefault();
         };
         const onDragUp = () => {
@@ -29260,14 +29903,27 @@ class BibleSearchPlugin extends Plugin {
         return shell;
     }
 
-    jumpToOutlineTarget(bookId, target) {
-        return this.jumpToBibleReader({
+    // 非投影界面（侧边栏检索结果 / 阅读页 / 三旧一新 / 经文识别弹窗等）点纲目条目：
+    // 保持原有行为 —— 切到阅读页面板并定位；投影内的纲目窗口由
+    // openProjOutlineWindow 的 onJump 单独处理，不经过这里。
+    // 把所点击的纲目一并带过去：阅读面板优先把该纲目卡片顶到内容区第一条并高亮，
+    // 该纲目不在当前章（或纲目类型被隐藏）时才退回定位目标经节。
+    jumpToOutlineTarget(bookId, target, row) {
+        const tg = target || {};
+        const chapter = tg.chapter || 1;
+        const outlineItem = (row && row.item && row.item.type === 'outline') ? row.item : null;
+        const payload = {
             bookId: bookId,
-            chapter: target.chapter || 1,
-            verse: target.verse || 1,
-            lineIndex: target.lineIndex != null ? target.lineIndex : null,
-            allRefs: [{ chapter: target.chapter || 1, verse: target.verse || 1 }]
-        });
+            chapter: chapter,
+            verse: tg.verse || 1,
+            lineIndex: tg.lineIndex != null ? tg.lineIndex : null,
+            allRefs: [{ chapter: chapter, verse: tg.verse || 1 }]
+        };
+        if (outlineItem) {
+            payload.outlineLineIndex = outlineItem.lineIndex;
+            payload.outlineChapter = (Number(outlineItem.chapter) > 0) ? Number(outlineItem.chapter) : chapter;
+        }
+        return this.jumpToBibleReader(payload);
     }
 
     async jumpToBibleReader(match) {
@@ -29278,7 +29934,9 @@ class BibleSearchPlugin extends Plugin {
         const book = BOOK_ID_MAP[match.bookId];
         if (!book) return;
         view.readerBook = book;
-        view.readerChapter = match.allRefs[0].chapter || 1;
+        // 从纲目跳转时以纲目所在章为准（少量章末纲目在数据里挂着下一章的节号）
+        const outlineCh = Number(match.outlineChapter);
+        view.readerChapter = (outlineCh >= 1) ? outlineCh : (match.allRefs[0].chapter || 1);
         view.readerState = 'content';
         // 勾选「保留候选」时，跳转前先把检索页已选中的候选经文冻结进候选池
         if (view.keepCandidates && view.activeTab !== 'reader' && view.freezeSelections) view.freezeSelections('search');
@@ -29290,6 +29948,13 @@ class BibleSearchPlugin extends Plugin {
         if (view.readerContent) view.readerContent.empty();
         if (view.readerFixedTop) view.readerFixedTop.empty();
         await view.renderChapterContent();
+        // 点纲目跳转：优先把所点击的纲目顶到内容区第一条并高亮；
+        // 找不到纲目卡片（隐藏纲目类型 / 数据不一致）时再退回目标经节定位。
+        const outlineLine = (match.outlineLineIndex != null && isFinite(Number(match.outlineLineIndex)))
+            ? Number(match.outlineLineIndex) : null;
+        if (outlineLine != null && view.scrollToReaderItem) {
+            if (view.scrollToReaderItem({ lineIndex: outlineLine, type: 'outline' }, { alignTop: true }) !== false) return;
+        }
         if (match.lineIndex != null && view.scrollToReaderItem) {
             view.scrollToReaderItem({ lineIndex: match.lineIndex });
             return;
