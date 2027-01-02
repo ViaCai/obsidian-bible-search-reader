@@ -8443,3 +8443,17 @@ body .bible-projection-fullscreen .bible-proj-theme-editor .bible-proj-theme-edi
 }
 
 /* （注：内容由AI生成） */
+
+/* ===== 聚会投影模式：候选框与隐藏的入口按钮 ===== */
+.bible-tab-icon-btn.is-hidden { display: none; }
+.bible-gathering-mode-list { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }
+.bible-gathering-mode-item {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+.bible-gathering-mode-label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.bible-gathering-mode-check { width: 18px; height: 18px; margin-top: 2px; flex: none; cursor: pointer; }
+.bible-gathering-mode-text { flex: 1; min-width: 0; }
+.bible-gathering-mode-title { font-weight: 600; font-size: 15px; color: var(--text-normal); margin-bottom: 4px; }
+.bible-gathering-mode-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

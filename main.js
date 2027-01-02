@@ -1674,6 +1674,19 @@ function parseChapterRangeRef(text, pos, book) {
 
 // ==================== 更新日志内容 ====================
 const CHANGELOG_CONTENT = {
+    '6.5.2': `## [6.5.2] - 2027-01-02
+
+### 新增
+- **设置页「聚会投影模式」开关**：点击开关弹出候选框，可多选要关闭并隐藏的模块，确认后立即生效并记忆到设置里；全部取消勾选或点「全部恢复」即恢复完整功能。候选框为单例，一次点击只弹一个，点一次「确定」即关闭并应用。
+  - **三旧一新**：隐藏设置页整个「三旧一新（每日读经进度）」小节、侧边栏「三」入口按钮、F 快捷键与「打开三旧一新」命令；已打开的三旧一新标签自动关闭并停播自动续播；相关下载提醒不再弹出。
+  - **圣经音频**：隐藏设置页整个「圣经音频（MP3）」小节、侧边栏「耳」入口按钮、音频播放面板与正在播放的音频、阅读页「转播」提示；相关下载提醒不再弹出。
+- **相关通知同步收敛**：设置页顶部「音频文件下载」说明与缺 MP3 时的下载提醒按剩余可见模块收敛文案；两类都隐藏时整项消失且不再弹通知。
+
+### 修复
+- **侧边栏入口隐藏更可靠**：「三」「耳」按钮同时写 class 与内联 display 样式，并配合插件侧按钮引用与多路径视图遍历，避免折叠侧边栏、独立 WebView 或主题覆盖下按钮残留。
+
+### 小提示
+- 移动端更新后请完全重启 Obsidian，插件才会加载新的脚本与样式。`,
     '6.5.1': `## [6.5.1] - 2026-12-28
 
 ### 修复
@@ -3157,18 +3170,54 @@ class BibleSettingTab extends PluginSettingTab {
         containerEl.empty();
         containerEl.createEl('h2', { text: '圣经检索与阅读设置' });
 
-        // 开头常驻说明：音频包体积大，统一加群下载；复制按钮就在说明旁边
+        // ===== 聚会投影模式：点击开关弹出候选框，勾选要关闭并隐藏的模块 =====
+        const gmOn = gatheringModeEnabled(this.plugin.settings);
+        const gmHidden = [];
+        if (this.plugin.gatheringHideDaily()) gmHidden.push('三旧一新');
+        if (this.plugin.gatheringHideBibleAudio()) gmHidden.push('圣经音频');
         new Setting(containerEl)
-            .setName('📥 音频文件下载（三旧一新 / 圣经）')
-            .setDesc(MP3_DOWNLOAD_NOTICE)
-            .addButton(button => button
-                .setButtonText('复制群号')
-                .onClick(async () => {
-                    try {
-                        await copyTextToClipboard(MP3_QQ_GROUP, this.plugin);
-                        new Notice('已复制群号 ' + MP3_QQ_GROUP);
-                    } catch (e) { new Notice('复制失败：' + ((e && e.message) || '未知错误')); }
-                }));
+            .setName('聚会投影模式')
+            .setDesc('隐藏与聚会投影无关的功能、设置、入口和相关通知，让界面保持简洁。点击开关在候选框里勾选要关闭的模块；全部取消勾选即恢复完整功能。' +
+                (gmOn ? ('（当前已隐藏：' + gmHidden.join('、') + '）') : ''))
+            .addToggle(toggle => {
+                toggle.setValue(gmOn);
+                // 点开关总是弹候选框，不在这里直接翻转；由候选框的「确定 / 全部恢复」决定最终状态。
+                // ⚠️ 不用 onChange：Obsidian 的 toggle 在不同版本可能由 click + change 双事件触发，
+                // 会一次点开叠出两个 Modal。这里在捕获阶段接管点击并阻断后续监听，再配合单例锁。
+                const openModal = (ev) => {
+                    if (ev) {
+                        try { ev.preventDefault(); ev.stopPropagation(); } catch (e) { /* 忽略 */ }
+                        try { if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation(); } catch (e) { /* 忽略 */ }
+                    }
+                    toggle.setValue(gmOn);
+                    openGatheringModeModal(this.app, this.plugin, () => this.display());
+                };
+                const toggleEl = toggle.toggleEl || toggle.buttonEl || null;
+                if (toggleEl && typeof toggleEl.addEventListener === 'function') {
+                    toggleEl.addEventListener('click', openModal, true);
+                } else {
+                    toggle.onChange(() => openModal(null));
+                }
+            });
+
+        // 开头常驻说明：音频包体积大，统一加群下载；复制按钮就在说明旁边。
+        // 相关模块被聚会投影模式隐藏时，这条说明与文案也跟着收敛 / 消失。
+        const mp3NoticeText = mp3DownloadNoticeTextFor(this.plugin.settings);
+        if (mp3NoticeText) {
+            const mp3Label = this.plugin.gatheringHideDaily() ? '圣经'
+                : this.plugin.gatheringHideBibleAudio() ? '三旧一新' : '三旧一新 / 圣经';
+            new Setting(containerEl)
+                .setName('📥 音频文件下载（' + mp3Label + '）')
+                .setDesc(mp3NoticeText)
+                .addButton(button => button
+                    .setButtonText('复制群号')
+                    .onClick(async () => {
+                        try {
+                            await copyTextToClipboard(MP3_QQ_GROUP, this.plugin);
+                            new Notice('已复制群号 ' + MP3_QQ_GROUP);
+                        } catch (e) { new Notice('复制失败：' + ((e && e.message) || '未知错误')); }
+                    }));
+        }
 
         // ===== 板块 A：圣经版本管理 =====
         containerEl.createEl('h3', { text: '圣经版本管理', cls: 'setting-item-name' });
@@ -3419,12 +3468,18 @@ class BibleSettingTab extends PluginSettingTab {
         // 投影通告的设置已全部移到「投影设置」面板（底栏 ⚙ 按钮）里。
 
         // ===== 三旧一新：每日读经进度（正文字号 + MP3 识别） =====
-        containerEl.createEl('h3', { text: '三旧一新（每日读经进度）', cls: 'setting-item-name', attr: { style: 'margin-top:24px;' } });
-        this.renderDailySettings(containerEl);
+        // 聚会投影模式隐藏三旧一新时，整个设置小节（含字号 / 自动播放至当天 / MP3 文件夹）一并隐藏
+        if (!this.plugin.gatheringHideDaily()) {
+            containerEl.createEl('h3', { text: '三旧一新（每日读经进度）', cls: 'setting-item-name', attr: { style: 'margin-top:24px;' } });
+            this.renderDailySettings(containerEl);
+        }
 
         // ===== 圣经音频：整章 MP3（侧边栏耳机按钮的播放器） =====
-        containerEl.createEl('h3', { text: '圣经音频（MP3）', cls: 'setting-item-name', attr: { style: 'margin-top:24px;' } });
-        this.renderBibleAudioSettings(containerEl);
+        // 聚会投影模式隐藏圣经音频时，整个设置小节一并隐藏
+        if (!this.plugin.gatheringHideBibleAudio()) {
+            containerEl.createEl('h3', { text: '圣经音频（MP3）', cls: 'setting-item-name', attr: { style: 'margin-top:24px;' } });
+            this.renderBibleAudioSettings(containerEl);
+        }
 
         // ===== 板块 B：插件更新 =====
         containerEl.createEl('h3', { text: '插件更新', cls: 'setting-item-name', attr: { style: 'margin-top:24px;' } });
@@ -3733,6 +3788,90 @@ class BibleFolderPickModal extends Modal {
         try { input.focus(); } catch (e) { /* 忽略 */ }
     }
     onClose() {
+        try { this.contentEl.empty(); } catch (e) { /* 忽略 */ }
+    }
+}
+
+/* 聚会投影模式候选框：多选要关闭并隐藏的模块，确认后立刻生效。
+   单例锁 _gatheringModeModal：无论底层事件触发几次，同一时刻最多只存在一个候选框。 */
+let _gatheringModeModal = null;
+function openGatheringModeModal(app, plugin, onApplied) {
+    if (_gatheringModeModal) return _gatheringModeModal;
+    const modal = new BibleGatheringModeModal(app, plugin, onApplied);
+    _gatheringModeModal = modal;
+    try { modal.open(); }
+    catch (e) {
+        if (_gatheringModeModal === modal) _gatheringModeModal = null;
+        throw e;
+    }
+    return modal;
+}
+
+class BibleGatheringModeModal extends Modal {
+    constructor(app, plugin, onApplied) {
+        super(app);
+        this.plugin = plugin;
+        this.onApplied = typeof onApplied === 'function' ? onApplied : null;
+        this.hideDaily = !!(plugin && typeof plugin.gatheringHideDaily === 'function' && plugin.gatheringHideDaily());
+        this.hideBibleAudio = !!(plugin && typeof plugin.gatheringHideBibleAudio === 'function' && plugin.gatheringHideBibleAudio());
+        this._applying = false;
+    }
+    onOpen() {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.addClass('bible-gathering-mode-modal');
+        contentEl.createEl('h3', { text: '聚会投影模式' });
+        contentEl.createEl('p', {
+            cls: 'setting-item-description',
+            text: '勾选要关闭并隐藏的模块：对应的功能、设置、入口与相关通知都会一并隐藏。全部取消勾选即恢复完整功能。'
+        });
+        const list = contentEl.createDiv({ cls: 'bible-gathering-mode-list' });
+        const addItem = (key, title, desc) => {
+            const row = list.createDiv({ cls: 'bible-gathering-mode-item' });
+            const label = row.createEl('label', { cls: 'bible-gathering-mode-label' });
+            const cb = label.createEl('input', { type: 'checkbox', cls: 'bible-gathering-mode-check' });
+            cb.checked = this[key];
+            const box = label.createDiv({ cls: 'bible-gathering-mode-text' });
+            box.createDiv({ cls: 'bible-gathering-mode-title', text: title });
+            box.createDiv({ cls: 'setting-item-description', text: desc });
+            cb.addEventListener('change', () => { this[key] = !!cb.checked; });
+        };
+        addItem('hideDaily', '三旧一新',
+            '关闭并隐藏三旧一新功能、设置、入口（日历按钮 / F 快捷键 / 命令）及相关通知');
+        addItem('hideBibleAudio', '圣经音频',
+            '关闭并隐藏圣经音频功能、设置、入口（耳机按钮 / 转播提示）及相关通知');
+        const actions = contentEl.createDiv({ cls: 'bible-gathering-mode-actions' });
+        const restoreBtn = actions.createEl('button', { text: '全部恢复' });
+        restoreBtn.addEventListener('click', (ev) => {
+            if (ev) { try { ev.stopPropagation(); } catch (e) { /* 忽略 */ } }
+            this.hideDaily = false;
+            this.hideBibleAudio = false;
+            void this.apply();
+        });
+        const cancelBtn = actions.createEl('button', { text: '取消' });
+        cancelBtn.addEventListener('click', (ev) => {
+            if (ev) { try { ev.stopPropagation(); } catch (e) { /* 忽略 */ } }
+            this.close();
+        });
+        const okBtn = actions.createEl('button', { cls: 'mod-cta', text: '确定' });
+        okBtn.addEventListener('click', (ev) => {
+            if (ev) { try { ev.stopPropagation(); } catch (e) { /* 忽略 */ } }
+            void this.apply();
+        });
+    }
+    async apply() {
+        if (this._applying) return;
+        this._applying = true;
+        this.close();
+        if (this.plugin && typeof this.plugin.applyGatheringMode === 'function') {
+            await this.plugin.applyGatheringMode(this.hideDaily, this.hideBibleAudio);
+        }
+        if (this.onApplied) {
+            try { this.onApplied(); } catch (e) { /* 忽略 */ }
+        }
+    }
+    onClose() {
+        if (_gatheringModeModal === this) _gatheringModeModal = null;
         try { this.contentEl.empty(); } catch (e) { /* 忽略 */ }
     }
 }
@@ -6599,6 +6738,28 @@ function showHymnsRequiredNotice(fromEl, forceNotice) {
 const MP3_QQ_GROUP = '1128049033';
 const MP3_DOWNLOAD_NOTICE = '本插件的播放功能需要三旧一新MP3和圣经MP3。由于文件较大，请加QQ群1128049033下载压缩包，下载好后请解压至Obsidian仓库中的任意位置，插件重启后会自动扫描全库。';
 
+// ===== 聚会投影模式：隐藏与聚会投影无关的模块 =====
+// 两个开关各自记忆在 settings 里，任一为真即视为开启了聚会投影模式。
+function gatheringHideDaily(settings) {
+    return !!(settings && settings.gatheringModeHideDaily);
+}
+function gatheringHideBibleAudio(settings) {
+    return !!(settings && settings.gatheringModeHideBibleAudio);
+}
+function gatheringModeEnabled(settings) {
+    return gatheringHideDaily(settings) || gatheringHideBibleAudio(settings);
+}
+// 下载提醒按「当前可见的模块」收敛：两类都隐藏时返回空串，不显示也不弹通知。
+function mp3DownloadNoticeTextFor(settings) {
+    const hideDaily = gatheringHideDaily(settings);
+    const hideBible = gatheringHideBibleAudio(settings);
+    if (hideDaily && hideBible) return '';
+    if (!hideDaily && !hideBible) return MP3_DOWNLOAD_NOTICE;
+    const label = hideDaily ? '圣经' : '三旧一新';
+    return '本插件的播放功能需要' + label + 'MP3。由于文件较大，请加QQ群' + MP3_QQ_GROUP +
+        '下载压缩包，下载好后请解压至Obsidian仓库中的任意位置，插件重启后会自动扫描全库。';
+}
+
 // 复制群号：不能调用视图实例上的 copyToClipboard（插件类没有这个方法，设置页里会报错）。
 // 调用方若提供了复制方法就用它，否则走原生剪贴板，最后退回 execCommand。
 async function copyTextToClipboard(text, plugin) {
@@ -6632,10 +6793,12 @@ async function copyTextToClipboard(text, plugin) {
 }
 
 function showMp3DownloadNotice(plugin, onCancel, detail) {
+    const noticeText = mp3DownloadNoticeTextFor(plugin && plugin.settings);
+    if (!noticeText) return null;
     let notice = null;
     // 退化路径（拿不到 noticeEl 时）没有第二行小字可放，把诊断信息直接接在正文后面，
     // 至少还知道缺的是哪个文件；能重绘的情况下会被 empty() 清掉，不影响正常排版。
-    const plain = detail ? (MP3_DOWNLOAD_NOTICE + '\n' + String(detail)) : MP3_DOWNLOAD_NOTICE;
+    const plain = detail ? (noticeText + '\n' + String(detail)) : noticeText;
     try { notice = new Notice(plain, 0); } catch (e) { return null; }
     try {
         const el = notice && notice.noticeEl;
@@ -6656,7 +6819,7 @@ function showMp3DownloadNotice(plugin, onCancel, detail) {
         }
         const text = document.createElement('div');
         text.className = 'bible-mp3-notice-text';
-        text.textContent = MP3_DOWNLOAD_NOTICE;
+        text.textContent = noticeText;
         box.appendChild(text);
         const actions = document.createElement('div');
         actions.className = 'bible-mp3-notice-actions';
@@ -13752,6 +13915,7 @@ class BibleSearchView extends ItemView {
         // 插件侧要用它来定位弹窗、判断「点的是不是耳机按钮」
         this.plugin._audioButton = this.audioBtn;
         this.plugin.syncAudioButton();
+        this.plugin._dailyButton = this.dailyBtn;
 
         this.compareBtn = this.createTabIconButton(tabBar, 'columns-2', '对',
             '打开对照设置', 'bible-compare-toggle-btn');
@@ -13767,7 +13931,27 @@ class BibleSearchView extends ItemView {
             this.releaseTabButtonFocus(e);
         });
 
+        this.syncGatheringButtons();
         this.setupTabOverflowWatch();
+    }
+
+    // 聚会投影模式：按设置隐藏 / 恢复「三」「耳」两个侧边栏入口按钮。
+    // 同时写 class 与内联 display：独立 WebView / 主题覆盖时 class 可能被顶掉，内联最可靠。
+    syncGatheringButtons() {
+        const hideDaily = !!(this.plugin && typeof this.plugin.gatheringHideDaily === 'function' && this.plugin.gatheringHideDaily());
+        const hideAudio = !!(this.plugin && typeof this.plugin.gatheringHideBibleAudio === 'function' && this.plugin.gatheringHideBibleAudio());
+        const applyBtn = (btn, hide) => {
+            if (!btn) return;
+            try { if (btn.classList) btn.classList.toggle('is-hidden', hide); } catch (e) { /* 忽略 */ }
+            try { if (btn.style) btn.style.display = hide ? 'none' : ''; } catch (e) { /* 忽略 */ }
+        };
+        applyBtn(this.dailyBtn, hideDaily);
+        applyBtn(this.audioBtn, hideAudio);
+        // 插件侧留一份按钮引用，遍历视图失效时也能直接同步
+        if (this.plugin) {
+            if (this.dailyBtn) this.plugin._dailyButton = this.dailyBtn;
+            if (this.audioBtn) this.plugin._audioButton = this.audioBtn;
+        }
     }
 
     // 标签栏右侧的符号按钮：图标优先，取不到图标时退回一个字，绝不出现空白按钮
@@ -20382,6 +20566,7 @@ class BibleDailyView extends ItemView {
     }
 
     async togglePlay() {
+        if (this.plugin && typeof this.plugin.gatheringHideDaily === 'function' && this.plugin.gatheringHideDaily()) return;
         const file = this.audioFile();
         if (!file) {
             const folder = this.plugin.dailyMp3Folder ? this.plugin.dailyMp3Folder() : '';
@@ -20629,6 +20814,7 @@ class BibleAudioPlayer {
     }
 
     startAt(bookId, chapter) {
+        if (this.plugin && typeof this.plugin.gatheringHideBibleAudio === 'function' && this.plugin.gatheringHideBibleAudio()) return false;
         const list = this.playlistOf(bookId);
         if (!list.length) {
             const detail = '这一卷没有找到圣经 MP3（文件名应为「书卷拼音 + 章号」，如 chuangshiji01.mp3）。' +
@@ -21657,7 +21843,7 @@ class BibleSearchPlugin extends Plugin {
             }
             // ⑧ 三旧一新（F）：新标签页打开当天的读经进度。不依赖本插件视图是否开着，
             //    但有输入焦点 / 输入法合成态时上面的门禁已经放行，所以在笔记里打字不会误触。
-            if (hk === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+            if (hk === 'f' && !this.gatheringHideDaily() && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
                 void this.activateDailyView();
                 return;
             }
@@ -21795,11 +21981,16 @@ class BibleSearchPlugin extends Plugin {
             name: '显示 / 隐藏主题、纲目、简介（G）',
             callback: guarded(async () => { await this.toggleContentTypes(); })
         });
-        this.addCommand({
+        this._dailyReadingCommandDef = {
             id: 'open-daily-reading',
             name: '打开三旧一新（当天读经进度）',
-            callback: guarded(() => { void this.activateDailyView(); })
-        });
+            callback: guarded(() => {
+                if (this.gatheringHideDaily()) return;
+                void this.activateDailyView();
+            })
+        };
+        this._dailyReadingCommand = this.addCommand(this._dailyReadingCommandDef);
+        this._dailyCommandHidden = false;
         // 笔记区 ；；查询；； 快速插入经文：闭合分号后自动弹窗。
         // 用 workspace 事件而不是 DOM 监听，源码模式 / 实时预览都能覆盖。
         this._quickInsertOpen = false;
@@ -22134,6 +22325,9 @@ class BibleSearchPlugin extends Plugin {
             bibleAudioRate: AUDIO_RATE_DEFAULT,
             // 首次安装时两类 MP3 都没识别到，右上角下载提醒是否已被「取消」（点过就不再弹）
             mp3DownloadNoticeDismissed: false,
+            // 聚会投影模式：分别关闭并隐藏与聚会投影无关的模块（功能 / 设置 / 入口 / 相关通知）
+            gatheringModeHideDaily: false,
+            gatheringModeHideBibleAudio: false,
             // 投影历史：默认 50 条，只存书卷章节 / 搜索词 + 首次打开时间，重启后仍保留
             projectionHistoryLimit: 50,
             projectionHistory: [],
@@ -24707,6 +24901,7 @@ class BibleSearchPlugin extends Plugin {
     // 打开三旧一新：**只允许一个标签页**（已经开着就把它调到前台，不再新建），
     // 也不再往侧边栏塞——它是一整页的读经内容，跟侧边栏的宽度合不来。
     async activateDailyView(date) {
+        if (this.gatheringHideDaily()) return null;
         const { workspace } = this.app;
         const apply = (leaf) => {
             const view = leaf && leaf.view;
@@ -24971,8 +25166,9 @@ class BibleSearchPlugin extends Plugin {
     maybeShowMp3DownloadNotice() {
         try {
             if (this.settings && this.settings.mp3DownloadNoticeDismissed) return null;
-            const daily = this.scanDailyMp3('').files;
-            const bible = this.scanBibleMp3('').files;
+            if (this.gatheringHideDaily() && this.gatheringHideBibleAudio()) return null;
+            const daily = this.gatheringHideDaily() ? 0 : this.scanDailyMp3('').files;
+            const bible = this.gatheringHideBibleAudio() ? 0 : this.scanBibleMp3('').files;
             if (daily > 0 || bible > 0) return null;
             return showMp3DownloadNotice(this, () => {
                 try {
@@ -25039,6 +25235,7 @@ class BibleSearchPlugin extends Plugin {
     }
 
     toggleAudioPanel() {
+        if (this.gatheringHideBibleAudio()) return;
         this.audioPlayer().togglePanel();
     }
 
@@ -25048,9 +25245,85 @@ class BibleSearchPlugin extends Plugin {
 
     // 阅读页翻章 / 换页后调用：面板上的「转播」标签要跟着阅读位置变
     refreshAudioReaderHint() {
+        if (this.gatheringHideBibleAudio()) return;
         if (this._audioPlayer) {
             try { this._audioPlayer.refreshSwitch(); } catch (e) { /* 忽略 */ }
         }
+    }
+
+    // ==================== 聚会投影模式 ====================
+    gatheringHideDaily() { return gatheringHideDaily(this.settings); }
+    gatheringHideBibleAudio() { return gatheringHideBibleAudio(this.settings); }
+
+    // 候选框确定后调用：存盘 + 立刻同步所有入口 / 页面 / 面板 / 通知
+    async applyGatheringMode(hideDaily, hideBibleAudio) {
+        this.settings.gatheringModeHideDaily = !!hideDaily;
+        this.settings.gatheringModeHideBibleAudio = !!hideBibleAudio;
+        await this.saveSettings();
+        this.syncGatheringModeUI();
+    }
+
+    syncGatheringModeUI() {
+        const hideDaily = this.gatheringHideDaily();
+        const hideAudio = this.gatheringHideBibleAudio();
+        // 侧边栏标签栏的「三」/「耳」按钮：遍历所有视图 + getLeavesOfType + 插件侧按钮引用三重兜底，
+        // 避免延迟视图 / 独立 WebView 下只遍历到一部分而漏隐。
+        const syncViewBtns = (v) => {
+            if (v && typeof v.syncGatheringButtons === 'function') {
+                try { v.syncGatheringButtons(); } catch (e) { /* 忽略 */ }
+            }
+        };
+        try {
+            if (typeof this.app.workspace.iterateAllLeaves === 'function') {
+                this.app.workspace.iterateAllLeaves((leaf) => syncViewBtns(leaf && leaf.view));
+            }
+        } catch (e) { /* 忽略 */ }
+        try {
+            for (const leaf of (this.app.workspace.getLeavesOfType(BIBLE_SEARCH_VIEW_TYPE) || [])) {
+                syncViewBtns(leaf && leaf.view);
+            }
+        } catch (e) { /* 忽略 */ }
+        try {
+            const applyBtn = (btn, hide) => {
+                if (!btn) return;
+                try { if (btn.classList) btn.classList.toggle('is-hidden', hide); } catch (e) { /* 忽略 */ }
+                try { if (btn.style) btn.style.display = hide ? 'none' : ''; } catch (e) { /* 忽略 */ }
+            };
+            applyBtn(this._dailyButton, hideDaily);
+            applyBtn(this._audioButton, hideAudio);
+        } catch (e) { /* 忽略 */ }
+        try { this.syncAudioButton(); } catch (e) { /* 忽略 */ }
+        // 隐藏三旧一新：关掉已打开的三旧一新标签（onClose 会停掉当天的音频与续播链）
+        if (hideDaily) {
+            try { this.app.workspace.detachLeavesOfType(BIBLE_DAILY_VIEW_TYPE); } catch (e) { /* 忽略 */ }
+            this.dailyViewRef = null;
+        }
+        // 隐藏圣经音频：收起播放面板并停掉音频（面板只是遥控器，audio 挂在 body 上不会自动停）
+        if (hideAudio) {
+            try { this.closeAudioPanel(); } catch (e) { /* 忽略 */ }
+            try {
+                const p = this._audioPlayer;
+                if (p && p._audio) {
+                    p._audio.pause();
+                    p._audio.removeAttribute('src');
+                    try { p._audio.load(); } catch (e) { /* 忽略 */ }
+                }
+                if (p) p.playing = false;
+            } catch (e) { /* 忽略 */ }
+        }
+        // 命令面板入口：Obsidian 1.4+ 支持 removeCommand 动态隐藏；旧版靠 callback guard 拦截
+        try {
+            const cm = this.app.commands;
+            if (cm && typeof cm.removeCommand === 'function' && this._dailyReadingCommand) {
+                if (hideDaily !== !!this._dailyCommandHidden) {
+                    try { cm.removeCommand(this._dailyReadingCommand); } catch (e) { /* 忽略 */ }
+                    if (!hideDaily && this._dailyReadingCommandDef) {
+                        this._dailyReadingCommand = this.addCommand(this._dailyReadingCommandDef);
+                    }
+                    this._dailyCommandHidden = hideDaily;
+                }
+            }
+        } catch (e) { /* 忽略 */ }
     }
 
     audioButtonEl() {
